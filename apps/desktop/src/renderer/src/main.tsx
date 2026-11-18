@@ -205,6 +205,7 @@ type ControlCenterApi = WhatsNewApi & {
   getReactionAnimationSettings(): Promise<ReactionAnimationSettings>;
   getLaunchAtLogin(): Promise<LaunchAtLoginState>;
   setLaunchAtLogin(enabled: boolean): Promise<LaunchAtLoginState>;
+  sendTestDesktopNotification(): Promise<void>;
   getUpdateStatus(): Promise<UpdateStatus>;
   checkForUpdates(): Promise<UpdateStatus>;
   openUpdateReleasePage(): Promise<void>;
@@ -1583,6 +1584,23 @@ function SettingsView({ onAppearanceThemeChange, onTokenHandoff }: { onAppearanc
                         if (next !== settings.preferences.notificationMirrorIgnoredApps) patchPreferences({ notificationMirrorIgnoredApps: next }, t("settings.toast.notificationMirrorSaved"));
                       }}
                     />
+                  </div>
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <strong>{t("settings.notificationMirror.test.title")}</strong>
+                      <small>{t("settings.notificationMirror.test.description")}</small>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      disabled={!!busy || !settings.preferences.notificationMirrorEnabled}
+                      onClick={() => void run(t("settings.busy.sending"), async () => {
+                        await api.sendTestDesktopNotification();
+                        setMessage(t("settings.toast.testNotificationSent"));
+                      })}
+                    >
+                      {t("settings.notificationMirror.test.button")}
+                    </Button>
                   </div>
                 </div>
               </div>

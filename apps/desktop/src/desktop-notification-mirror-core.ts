@@ -75,6 +75,34 @@ function readString(arg: string | undefined): string | null {
   return match ? match[1] : null;
 }
 
+/** Quotes text as a GVariant string literal for `gdbus call` arguments. */
+export function toGVariantStringLiteral(text: string): string {
+  const escaped = text
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, "\\\"");
+  return `"${escaped}"`;
+}
+
+/** `gdbus` arguments for a Notify call, as a test notification from `appName`. */
+export function createTestNotifyArgs(appName: string, summary: string): string[] {
+  return [
+    "call",
+    "--session",
+    "--dest", "org.freedesktop.Notifications",
+    "--object-path", "/org/freedesktop/Notifications",
+    "--method", "org.freedesktop.Notifications.Notify",
+    toGVariantStringLiteral(appName),
+    "0", // replaces_id
+    "\"\"", // app_icon
+    toGVariantStringLiteral(summary),
+    "\"\"", // body
+    "[]", // actions
+    "{}", // hints
+    "5000", // expire_timeout in ms
+  ];
+}
+
 /** Turns the comma-separated ignore preference into a lookup set. */
 export function parseIgnoredApps(value: string): ReadonlySet<string> {
   return new Set(value.split(",").map((app) => app.trim().toLowerCase()).filter(Boolean));

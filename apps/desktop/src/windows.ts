@@ -9,7 +9,7 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, screen, type WebContents
 import { getAgentSetupSnapshot, runAgentSetupAction, updateAgentSetupCommandPaths } from "./agent-setup.js";
 import { refreshAgentPetContent } from "./agent-pet-controller.js";
 import { bubbleDurationScaleOptions, bubbleScaleOptions, getAppStateSnapshot, getLastSeenWhatsNewVersion, hudScaleOptions, markWhatsNewSeen, normalizePetPoolOrder, petScaleOptions, resolveCompanionDisplayName, setPetPinned, setPetPoolOrder, updatePreferences } from "./app-state.js";
-import { isDesktopNotificationMirrorSupported, syncDesktopNotificationMirror } from "./desktop-notification-mirror.js";
+import { isDesktopNotificationMirrorSupported, sendDesktopNotificationMirrorTest, syncDesktopNotificationMirror } from "./desktop-notification-mirror.js";
 import { applyRoamingToAllPets } from "./pet-roaming-controller.js";
 import { createAppIcon } from "./assets.js";
 import { getCatalogPageUiState, getCatalogSearchUiState, getCatalogUiState } from "./catalog.js";
@@ -571,6 +571,16 @@ export function installInternalUiHandlers(): void {
     if (!isLaunchAtLoginSupported()) return getLaunchAtLoginState();
     app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
     return getLaunchAtLoginState();
+  });
+
+  ipcMain.handle("openpets:send-test-desktop-notification", async (event) => {
+    assertAllowedSender(event, ["control-center"]);
+    // The time keeps repeated tests from being dropped as duplicates.
+    const time = new Date().toLocaleTimeString();
+    await sendDesktopNotificationMirrorTest(
+      t("notificationMirror.test.appName"),
+      t("notificationMirror.test.summary", { time }),
+    );
   });
 
   ipcMain.handle("openpets:get-update-status", (event) => {

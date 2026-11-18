@@ -8,13 +8,14 @@
  * is never logged.
  */
 
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable } from "node:stream";
 
 import { getAppStateSnapshot } from "./app-state.js";
 import { applyExternalPetSay } from "./default-pet-controller.js";
 import {
+  createTestNotifyArgs,
   DuplicateMessageFilter,
   formatMirroredNotification,
   NotifyBlockReader,
@@ -31,6 +32,7 @@ const restartDelayMs = 5_000;
 const maxRestartDelayMs = 60_000;
 /** A monitor that stays up this long counts as healthy and resets the restart backoff. */
 const healthyUptimeMs = 30_000;
+const testNotificationTimeoutMs = 5_000;
 
 type MonitorProcess = ChildProcessByStdio<null, Readable, Readable>;
 
@@ -62,6 +64,34 @@ export function syncDesktopNotificationMirror(): void {
     return;
   }
   if (!run && !restartTimer && !unavailable) startMonitor();
+}
+
+/**
+ * Sends a real desktop notification through the session notification server,
+ * so the user can check the whole path: D-Bus → dbus-monitor → pet bubble.
+ * Rejects with a readable reason when the mirror cannot show it.
+ */
+export function sendDesktopNotificationMirrorTest(appName: string, summary: string): Promise<void> {
+  if (!isDesktopNotificationMirrorSupported()) {
+    return Promise.reject(new Error("Desktop notifications can only be mirrored on Linux."));
+  }
+  if (unavailable) {
+    return Promise.reject(new Error("dbus-monitor is not installed, so notifications cannot be mirrored."));
+  }
+  return new Promise((resolve, reject) => {
+    const args = createTestNotifyArgs(appName, summary);
+    execFile("gdbus", args, { timeout: testNotificationTimeoutMs }, (error, _stdout, stderr) => {
+      if (!error) {
+        info("notifications", "test notification sent");
+        resolve();
+        return;
+      }
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      const reason = missing ? "gdbus is not installed" : stderr.trim().slice(0, 200) || error.message;
+      warn("notifications", "test notification failed", { reason });
+      reject(new Error(`Could not send a test notification: ${reason}`));
+    });
+  });
 }
 
 export function stopDesktopNotificationMirror(): void {

@@ -7,6 +7,7 @@ import {
   NotifyBlockReader,
   parseIgnoredApps,
   parseNotifyBlock,
+  toGVariantStringLiteral,
 } from "../src/desktop-notification-mirror-core.js";
 
 // Captured from `dbus-monitor --session` for:
@@ -82,6 +83,12 @@ const noIgnores = { includeBody: false, ignoredApps: parseIgnoredApps("") };
   assert.equal(filter.shouldShow("Mail: Hi", 5_000), false, "repeat inside the window is dropped");
   assert.equal(filter.shouldShow("Mail: Hi", 20_000), true, "repeat after the window is shown again");
   console.log("DuplicateMessageFilter: drops quick repeats — PASS");
+}
+
+{
+  assert.equal(toGVariantStringLiteral('Say "hi" C:\\pets'), '"Say \\"hi\\" C:\\\\pets"', "quotes and backslashes stay inside one gdbus string");
+  assert.equal(toGVariantStringLiteral("line one\nline two"), '"line one line two"', "control characters cannot split the argument");
+  console.log("toGVariantStringLiteral: test notification text is quoted safely — PASS");
 }
 
 console.log("\nAll desktop-notification-mirror-core tests passed.");

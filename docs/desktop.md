@@ -546,6 +546,13 @@ at the `pet.say` 140-character limit, de-duplicated for 10 seconds, skip apps in
 `waiting` reaction for critical urgency. Notification text is never logged.
 Requires `dbus-monitor` on the host (part of the standard D-Bus tools).
 
+Settings → Desktop Notifications has a **Send Test** button (enabled while the
+mirror is on). It sends a real notification with `gdbus call … Notify` from the
+app name "Notification test", so it checks the whole path from the notification
+server to the pet bubble. The title includes the current time so repeated tests
+are not dropped as duplicates. If `gdbus` or `dbus-monitor` is missing, the
+Control Center shows the reason.
+
 ### Remote control service
 
 `remote-control-service.ts` is deliberately not a mode of `local-ipc.ts`. It is
