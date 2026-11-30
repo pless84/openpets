@@ -110,13 +110,18 @@ type MotionState = {
 
 const motionStates = new Map<string, { accessor: WindowAccessor; state: MotionState }>();
 const loopIntervalMs = 16;
+/** Slower watch rate once nothing moves; still notices drags, display and confinement changes. */
+const restIntervalMs = 100;
 
 // Shared ticker — one interval for all pets
 let sharedTicker: NodeJS.Timeout | null = null;
+let sharedTickerIntervalMs = loopIntervalMs;
 
-function startSharedTicker(): void {
-  if (sharedTicker) return;
-  sharedTicker = setInterval(tickAll, loopIntervalMs);
+function startSharedTicker(intervalMs: number = loopIntervalMs): void {
+  if (sharedTicker && sharedTickerIntervalMs === intervalMs) return;
+  stopSharedTicker();
+  sharedTickerIntervalMs = intervalMs;
+  sharedTicker = setInterval(tickAll, intervalMs);
   sharedTicker.unref?.();
 }
 
@@ -125,14 +130,18 @@ function stopSharedTicker(): void {
 }
 
 function tickAll(): void {
+  let needsFrameRate = false;
   for (const [petHandleId, { accessor, state }] of motionStates) {
     if (state.follow === null && state.physics === null) continue;
-    tickPet(petHandleId, accessor, state);
+    const moving = tickPet(petHandleId, accessor, state);
+    needsFrameRate ||= moving;
   }
   // Stop ticker when no pet needs continuous motion
   if ([...motionStates.values()].every(e => e.state.follow === null && e.state.physics === null)) {
     stopSharedTicker();
+    return;
   }
+  startSharedTicker(needsFrameRate ? loopIntervalMs : restIntervalMs);
 }
 
 function stateFor(petHandleId: string, accessor: WindowAccessor): MotionState {
@@ -188,6 +197,7 @@ export async function motionMoveTo(petHandleId: string, accessor: WindowAccessor
     const [startX, startY] = window.getPosition();
     const clamped = clampPosition(petHandleId, target, getWindowSize(window));
     state.moveTarget = { x: clamped.x, y: clamped.y, startX, startY, elapsed: 0, durationMs, easing };
+    startSharedTicker();
     // Return a promise that resolves when the generation changes (move completes or is superseded).
     return new Promise<void>((resolve) => {
       const check = () => {
@@ -260,14 +270,19 @@ function syncLoop(petHandleId: string, _accessor: WindowAccessor, state: MotionS
   startSharedTicker();
 }
 
-function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionState): void {
+/** Returns whether the pet still needs frame-rate ticks. Move-to clocks count ticks, so a pending move always does. */
+function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionState): boolean {
   const window = accessor();
-  if (!window || window.isDestroyed()) { unregisterPet(petHandleId); return; }
+  if (!window || window.isDestroyed()) {
+    unregisterPet(petHandleId);
+    return false;
+  }
   // Settle the move-to clock even while hidden/dragging so an awaited
   // motionMoveTo() always completes (its promise resolves on moveGeneration
   // bump / moveTarget clear). We intentionally do NOT write position or apply
   // gravity here (a thrown pet is owned by pet-throw.ts), preserving the single-writer model and the gravity clamp.
-  if (!window.isVisible() || getIsPetWindowDragging()(window) || isPetWindowThrownLazy(window)) {
+  const hidden = !window.isVisible();
+  if (hidden || getIsPetWindowDragging()(window) || isPetWindowThrownLazy(window)) {
     if (state.moveTarget) {
       state.moveTarget.elapsed += loopIntervalMs;
       if (state.moveTarget.elapsed >= state.moveTarget.durationMs) {
@@ -275,7 +290,7 @@ function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionSta
         state.moveGeneration += 1;
       }
     }
-    return;
+    return !hidden || state.moveTarget !== null;
   }
   const [x, y] = window.getPosition();
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -290,7 +305,7 @@ function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionSta
         state.moveGeneration += 1;
       }
     }
-    return;
+    return state.moveTarget !== null;
   }
   let rawX = x + state.fracX;
   let rawY = y + state.fracY;
@@ -321,6 +336,7 @@ function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionSta
     }
   }
 
+  let airborne = false;
   if (state.physics?.gravity) {
     // Use the geometric center of the pet window for display lookup. This keeps the
     // anchor well inside the work area even when the pet is resting on the floor, so
@@ -337,6 +353,7 @@ function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionSta
     const floor = computeGravityFloor(confinementBounds, display.workArea.y, display.workArea.height, windowSize.height);
     state.physics.vy = Math.min(state.physics.vy + 2.2, 48);
     rawY = y + state.physics.vy;
+    airborne = rawY < floor;
     if (rawY >= floor) {
       rawY = floor;
       if (Math.abs(state.physics.vy) > 6 && state.physics.bounce > 0) state.physics.vy = -state.physics.vy * state.physics.bounce;
@@ -352,14 +369,22 @@ function tickPet(petHandleId: string, accessor: WindowAccessor, state: MotionSta
   state.fracX = nextXFull - nextX;
   state.fracY = nextYFull - nextY;
 
+  let positionChanged = false;
   if (nextX !== x || nextY !== y) {
     const clamped = clampPosition(petHandleId, { x: nextX, y: nextY }, windowSize);
-    if (!Number.isFinite(clamped.x) || !Number.isFinite(clamped.y)) return;  // skip write when clamp produces NaN (e.g. from NaN workArea on monitor disconnect)
-    // Same setBounds workaround as motionMoveTo above -- use the fixed
-    // constant size, not `windowSize` (derived from getBounds(), which is
-    // exactly the value this bug corrupts).
-    window.setBounds({ x: clamped.x, y: clamped.y, width: defaultPetWindowSize.width, height: defaultPetWindowSize.height }, false);
+    if (!Number.isFinite(clamped.x) || !Number.isFinite(clamped.y)) return true;  // skip write when clamp produces NaN (e.g. from NaN workArea on monitor disconnect)
+    // A floor above the clamp (terminal shorter than the pet) wants a move the clamp undoes.
+    positionChanged = clamped.x !== x || clamped.y !== y;
+    if (positionChanged) {
+      // Same setBounds workaround as motionMoveTo above -- use the fixed
+      // constant size, not `windowSize` (derived from getBounds(), which is
+      // exactly the value this bug corrupts).
+      window.setBounds({ x: clamped.x, y: clamped.y, width: defaultPetWindowSize.width, height: defaultPetWindowSize.height }, false);
+    }
   }
+
+  const falling = airborne || (state.physics !== null && state.physics.vy !== 0);
+  return positionChanged || falling || state.follow !== null || state.moveTarget !== null;
 }
 
 function delay(ms: number): Promise<void> {
