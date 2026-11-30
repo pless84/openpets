@@ -8,7 +8,7 @@ OpenPets plugins are small companion programs that extend the pet: reminders,
 focus timers, a Tamagotchi-style virtual pet, GitHub notifications, and so on.
 This doc is the platform architecture - the manifest contract, the permission
 model, the runtime and sandbox, install paths, and packaging/publishing. For the
-*author-facing* API see [Plugin SDK v3](/sdk); for the reviewed catalog lineup,
+*author-facing* API see [Plugin SDK4](/sdk); for the reviewed catalog lineup,
 bundling defaults, and companion behavior rules see
 [Official plugins](/official-plugins).
 
@@ -21,7 +21,14 @@ Source maps: `apps/desktop/src/codemap.md` (the `plugin-*.ts` modules),
 
 ## Source lanes
 
-Plugin source is split by publishing intent:
+The [marketplace](/marketplace) owns current plugin publication. Authors upload
+packages through the website or publishing API using their existing Studio
+account. Every version requires an administrator's review; GitHub is optional.
+The repository source lanes below remain useful for bundled first-party plugins,
+local development, and the deliberate catalog boundary for older released apps.
+They are not a requirement for marketplace publication.
+
+Repository plugin source is split by publishing intent:
 
 - `plugins/official/` - first-party, reviewed OpenPets plugins. Only these can be
   bundled or enabled by default.
@@ -47,31 +54,53 @@ alert, a scheduled job, a stored value), and the host validates and renders it.
 This is the "companion-first" stance: plugins never inject UI into pet windows
 directly; they hand the host descriptors and the host owns layout and lifecycle.
 
+V5 keeps plugin installation, settings and storage global. Companion identities
+and optional presenter assignments are separate from plugin domain data. Fresh
+v5 profiles enable Anxiety Aid Tools, Simple Timer and Quick Reminders; imports
+preserve saved choices and do not enable absent plugins as an upgrade side effect.
+Starter initialization has a durable completion marker in plugin state, so a
+crash between domain creation and plugin seeding does not lose the starter set.
+See [V5 implementation](/v5-implementation) for cutover status.
+
+An interactive practice session captures its carrier at admission and retains
+that window until closure or replacement. Its surface and renderer messages do
+not follow later primary changes, and opening it does not focus the carrier.
+Admission resolves the plugin's eligible assigned companion, then its eligible
+primary fallback. Hidden or unavailable companions are not revealed by ordinary
+output. Assignment changes affect new calls only, not existing session handles.
+
+Classic and Motion use the same semantic presentation operations; plugins do
+not select clip files or implement another renderer. `capabilities()` describes
+the committed appearance, `perform()` requests a declared finite action, and
+`holdState()` owns truthful activity independently of available artwork. Direct
+dragging and user-started play outrank ordinary plugin presentation. Host
+conversation states have fixed priority over ordinary plugin state claims.
+Speech lifetime is independent of finite artwork completion.
+
 ```
-openpets.plugin.json ──validate──▶ plugin-service ──▶ plugin-runtime
-                                                          │
-                              ┌───────────────────────────┤
-                              ▼                            ▼
-                    declarative timers           plugin-js-host (sandbox)
-                              │                            │  SDK calls (IPC, tokened)
-                              └────────────┬───────────────┘
-                                           ▼
-                                  plugin-sdk-bridge
-                          (permission + quota checks, then dispatch)
-                                           ▼
-              pet · schedule · storage · ui · audio · events · bus · ai · …
+manifest → plugin-service → plugin-runtime → plugin-js-host (sandbox)
+                                                   │ tokened SDK calls
+                                                   ▼
+                                           plugin-sdk-bridge
+                                     permission + quota checks
+                                                   ▼
+                       pet · schedule · storage · ui · audio · events · …
 ```
 
 ## The manifest - `openpets.plugin.json`
 
 The manifest is the contract the host validates before *any* plugin code runs
-(`plugin-manifest.ts`, schema versions v1/v2/v3). Current plugins are
-`manifestVersion: 3` / `sdkVersion: 3.x`. Key fields:
+(`plugin-manifest.ts`). Current plugins use `manifestVersion: 3`,
+`sdkVersion: 4.x` and an explicit `minOpenPetsVersion` of at least `5.0.0`.
+The npm SDK package is major 5; its version is not the protocol version.
+Older metadata may be parsed for preserved packages, but does not authorize
+execution. Discovery, installation, updates, Team staging and startup all apply
+the current compatibility policy without deleting incompatible saved data.
+Key fields:
 
 - `manifestVersion`, `id` (e.g. `openpets.reminders`), `name`, `description`,
   `version`, `sdkVersion`.
-- `runtime`: `javascript` for SDK plugins (declarative timer-only plugins also
-  exist for the simplest cases).
+- `runtime`: `javascript` for current SDK plugins.
 - `entry`: the JS entry file (e.g. `index.js`).
 - `permissions`: the capabilities the plugin requests (see below).
 - `configSchema`: typed config fields rendered as a no-JSON settings form.
@@ -377,7 +406,7 @@ enforces expiry and quotas, and owns the window lifecycle. The returned handle
 can be dismissed and can observe `click`, `manual`, `expired`, or
 `plugin-stopped` dismissal. Plugin teardown
 removes that plugin's pending and active deliveries without calling handlers in
-the stopped host. See [Plugin SDK v3](/sdk) for the author contract.
+the stopped host. See [Plugin SDK4](/sdk) for the author contract.
 
 This surface is intended for time-sensitive companion messages such as Calendar
 Airmail, not as a general custom-overlay API.
@@ -386,8 +415,8 @@ Airmail, not as a general custom-overlay API.
 
 `plugin-runtime.ts` is the engine:
 
-- Compiles **declarative timer triggers** for enabled manifests and schedules
-  cancellable timers.
+- Rejects incompatible packages before execution, preserving saved choices and
+  domain data. JavaScript plugins own their schedules through the SDK.
 - Starts/stops a **JavaScript host** per JS plugin and verifies approved
   permissions before dispatching actions.
 - Exposes public **command/status** state to the UI, validates actions, and
@@ -406,7 +435,7 @@ and delegates to focused namespace modules (`plugin-sdk-audio`, `plugin-sdk-netw
 `plugin-voice`, `plugin-oauth`, `plugin-secrets`, `plugin-ai-gateway`,
 `plugin-panels`, `plugin-pet-api`/`plugin-pet-registry`). The split keeps each
 capability's permission check and host effect localized. The author-facing
-mirror of all this is the SDK in [Plugin SDK v3](/sdk).
+mirror of all this is the SDK in [Plugin SDK4](/sdk).
 
 The host implements `system.openExternal` through the desktop-owned
 `external-url-opener.ts`. On Linux, it launches `xdg-open` with a copied process
@@ -447,7 +476,9 @@ replacement generation's deliveries, pets, or motion.
 - `plugin-platform-settings.ts` - global gates for audio, voice, speech,
   microphone, quiet hours, and validated provider profiles/selections. The
   provider service resolves opaque credentials from `PluginSecretsStore` only
-  at operation start and exposes redacted role/realtime diagnostics.
+  at operation start and exposes redacted role/realtime diagnostics. Users change
+  the gates and quiet hours in Control Center → Plugins → Permissions
+  (`renderer/src/plugins/PluginPermissionsPanel.tsx`).
 - `provider-service.ts` - narrow host-owned text, transcription, speech, and
   private realtime operation boundary. It owns role snapshots and credential
   selection, adapter URLs/headers/payloads and response validation, provider
@@ -484,20 +515,34 @@ replacement generation's deliveries, pets, or motion.
 
 ### Catalog install
 
-`plugin-catalog.ts` fetches the active plugin catalog (v2; see
-[Catalogs](/catalog)) with timeout, redirect rejection, size cap, and cache.
-`plugin-catalog-validation.ts` validates the catalog strictly. `plugin-package.ts`
-downloads the ZIP from `zip.openpets.dev/plugins/`, **verifies SHA-256**,
-restricts ZIP size/entries, extracts the **root manifest only**, checks
-manifest↔catalog consistency, and installs to `userData/plugins/{id}`. It also
-owns safe uninstall path resolution.
+`plugin-marketplace.ts` fetches approved marketplace pages and release details;
+`plugin-catalog.ts` consumes the strict API catalog v2 projection (see
+[Catalogs](/catalog)). Both transports have deadlines and response bounds.
+`plugin-package.ts` verifies the exact ZIP checksum and expected manifest
+ID/version, validates declared files, and prepares a staging directory.
+`plugin-install-transaction.ts` owns a durable marker and the package/state
+replacement; startup recovers unfinished transactions before runtime discovery.
+`plugin-service.ts` confirms any expanded permissions, preserves existing config
+and enabled state, and requires successful activation before committing the
+replacement. A failed install restores the prior package and permission state.
+Rollback restores an already-damaged prior package as-is rather than requiring
+its manifest to validate. Runtime discovery marks that plugin broken independently,
+so recovery does not block healthy plugins from starting. Filesystem and state
+restoration failures still propagate; deferred cleanup retains a settled journal
+that can be retried without revalidating the broken manifest.
+Plugin-written storage and external side effects are not rolled back.
+
+The selected release is the highest approved version compatible with the app,
+SDK and runtime; pending/rejected/withdrawn versions cannot be installed. Bundled
+plugins remain application-managed. Local development plugins are never silently
+replaced by a marketplace package.
 
 ### Local development
 
 `plugin-local-loader.ts` validates a selected local folder and snapshots the
 manifest, entry file, and declared assets into `userData/plugins-dev/{id}`, with
 symlink/path/size protections. In the installed desktop app, authors use
-**Plugins → Developer Mode → Load unpacked plugin folder**; OpenPets persists the
+**Marketplace → Installed → Developer Mode → Load unpacked plugin folder**; OpenPets persists the
 original source folder, watches it, and re-snapshots/reloads after edits. The
 repo dev build still supports maintainer-only env paths with
 `OPENPETS_DEV_PLUGIN_ROOTS` / `OPENPETS_DEV_PLUGIN_PATHS` and
@@ -514,7 +559,7 @@ override, each pet render scale supplies both values. Manifest gaze anchors
 remain relative to one sprite frame; plugins do not receive a separate
 gaze-setting API.
 
-Plugin commands (`ctx.commands`) appear in the default pet's right-click menu.
+Plugin commands (`ctx.commands`) appear in every desktop pet's right-click menu; the command still presents through the plugin's assigned (or primary) pet.
 The host rebuilds that menu from the current registrations on every
 right-click, so the menu is exactly what the plugin has registered at that
 moment. Every plugin, official or community, should follow these rules:
@@ -568,13 +613,22 @@ each state.
 1. **Scaffold**: `openpets plugin new <name> --template <blank|reminder|ambient|ai-chat|tamagotchi|calendar>`
    generates a `manifestVersion: 3` package with `index.js`, `test.js`, README,
    and `locales/en.json`. (`packages/cli/src/plugin-templates.ts`.)
-2. **Develop**: write against the SDK ([Plugin SDK v3](/sdk)); hot-load via dev mode.
+2. **Develop**: write against the SDK ([Plugin SDK4](/sdk)); hot-load via dev mode.
 3. **Test**: `test.js` uses `@open-pets/plugin-sdk/testing` to fake time/events
-   and assert descriptor-level effects - no Electron. See [Plugin SDK v3](/sdk).
+   and assert descriptor-level effects - no Electron. See [Plugin SDK4](/sdk).
 4. **Validate**: `openpets plugin validate <dir>` checks manifest, permissions,
    SDK compatibility, config field types, network hosts, asset formats/size
    caps, entry files, and HTML panels. (`packages/cli/src/plugin-validate.ts`.)
-5. **Package & publish**: see below.
+5. **Package**: `pnpm marketplace:publish prepare <dir> <package.zip>` validates
+   the exact package using the same manifest/assets rules as the desktop.
+6. **Submit**: use the website's Publisher Hub or
+   `pnpm marketplace:publish submit <package.zip> --metadata <metadata.json>`.
+   The CLI uses `OPENPETS_STUDIO_API_URL` and `OPENPETS_STUDIO_TOKEN`; submission
+   creates a pending immutable release, never an automatic approval.
+7. **Review**: an administrator inspects and approves each exact version. Listing
+   metadata, README and screenshots are part of that reviewed snapshot. Approval
+   makes the release available without a website deployment. See
+   [Marketplace](/marketplace) for the API and rollout boundary.
 
 Official plugins are the best worked examples for this workflow. Calendar
 Airmail demonstrates OAuth, network allowlists, scheduled work, durable plugin
@@ -583,21 +637,18 @@ demonstrates reminder state, snooze/done actions, optional notifications, and
 sound assets. See [Official plugins](/official-plugins) for the current
 reviewed lineup.
 
-## Packaging, catalog & release validation
+## Offline packaging & release validation
 
-The release path is gated by the validators in
-[Testing and validation](/testing-and-validation), with maintainer release
-steps in [Release guide](/release). The command surface (run from repo root):
+Current source packaging writes immutable v5 artifacts, not older apps' fixed
+catalog ZIP paths. These commands do not publish or deploy:
 
 | Command | Purpose |
 |---------|---------|
-| `pnpm plugins:check` | Validate the package plan (dry-run, no writes) |
-| `pnpm plugins:package` | Write local catalog files + ZIP staging (no R2 upload) |
-| `pnpm plugins:validate-release` | **Release gate** - catch production-breaking mistakes before shipping |
-| `pnpm plugins:publish` | Generate + upload ZIPs to R2 |
-| `pnpm plugins:validate-live` | Post-deploy validation against the live catalog |
-| `pnpm plugins:deploy` | Deploy the web catalog |
-| `pnpm plugins:release` | Full package → validate → publish → deploy → live-validate sequence |
+| `pnpm plugins:check` | Prepare and validate all source packages in temporary storage |
+| `pnpm plugins:package` | Prepare immutable ZIPs and an index in ignored `local/.artifacts/plugins-v5` |
+| `pnpm plugins:validate-release` | Validate that prepared v5 index and its exact ZIPs |
+| `pnpm plugins:validate-release --v5-index <path>` | Validate a separately prepared index |
+| `pnpm plugins:validate-release --legacy-catalog` | Explicitly inspect preserved older-app catalog data |
 | `pnpm plugins:test` | Run plugin locale checks + official/community plugin harness tests |
 
 The release validator exists to catch exactly the production-breakers
@@ -606,9 +657,11 @@ cards, missing ZIPs, SHA mismatches, missing `locales/en.json`, missing declared
 assets/entry files, and catalog/package drift. **Always run it before shipping a
 plugin release.**
 
-`plugins:package` and `plugins:publish` read both `plugins/official/` and
-`plugins/community/`. Catalog v2 entries include `publisherType` so the app and
-site can distinguish reviewed first-party plugins from community submissions.
+`plugins:package` reads both `plugins/official/` and `plugins/community/`.
+An artifact at the same plugin ID and version can be reused only when its bytes
+match; changed bytes require a new version. The old root publish/release/deploy
+shortcuts are removed. Marketplace submission remains an explicit, separately
+authorized action; preparation never implies authorization to publish.
 Community plugins follow the same release validation but cannot set `bundled`.
 When a plugin has a root `LICENSE`, `LICENSE.md`, or `LICENSE.txt`, the release
 ZIP preserves it alongside the manifest and declared runtime files.

@@ -1,5 +1,5 @@
-import defaultThumbUrl from "../../../../assets/default-pet-thumbnail.png";
-import { buildPetSpritePreviewModel, type PetSpriteLayout } from "../pet-preview-state.js";
+import defaultThumbUrl from "../../../../assets/built-in-pet/thumbnail.webp";
+import { buildPetSpritePreviewModel, isAllowedPetActivityPreview, isAllowedPetClipPreview, type PetSpriteLayout } from "../pet-preview-state.js";
 
 // Pet images and animated sprite frames shared by Control Center views. Only
 // allow-listed image sources render; anything else falls back to the default thumbnail.
@@ -26,8 +26,9 @@ function isAllowedCodexPreview(value: string | undefined): value is string {
 
 function isAllowedInstalledPetPreview(value: string | undefined): value is string {
   return typeof value === "string" && (
+    isAllowedPetClipPreview(value) ||
     /^openpets-installed:\/\/spritesheet\/[a-zA-Z0-9%][a-zA-Z0-9%_-]{0,128}(?:\/[a-z0-9][a-z0-9_-]{0,31})?$/u.test(value) ||
-    /^openpets-installed:\/\/activity\/[a-zA-Z0-9%][a-zA-Z0-9%_-]{0,128}\/[a-zA-Z0-9%][a-zA-Z0-9%_-]{0,64}$/u.test(value)
+    isAllowedPetActivityPreview(value)
   );
 }
 
@@ -35,19 +36,15 @@ function isAllowedDefaultPetPreview(value: string | undefined): value is string 
   return typeof value === "string" && /^openpets-pet-preview:\/\/spritesheet\/default\?v=[a-z0-9_-]+-\d+-\d+$/u.test(value);
 }
 
-/** The bundled Hoodie Cat atlas, independent of which pet is the user's default. */
-export const builtInPetSpritesheetUrl = "openpets-pet-preview://spritesheet/builtin";
-
-function isAllowedBuiltInPetPreview(value: string | undefined): value is string {
-  return value === builtInPetSpritesheetUrl;
-}
+/** The bundled Hoodie Cat artwork, independent of which pet is the user's primary. */
+export const builtInPetThumbnailUrl = defaultThumbUrl;
 
 function isAllowedDataUrl(value: string | undefined): value is string {
   return typeof value === "string" && /^data:image\/(?:png|webp|jpeg|jpg);base64,[a-z0-9+/=]+$/iu.test(value);
 }
 
 export function safePetImage(value: string | undefined): string | undefined {
-  return isAllowedCatalogPreview(value) || isAllowedCodexPreview(value) || isAllowedInstalledPetPreview(value) || isAllowedDefaultPetPreview(value) || isAllowedBuiltInPetPreview(value) || isAllowedDataUrl(value) ? value : undefined;
+  return isAllowedCatalogPreview(value) || isAllowedCodexPreview(value) || isAllowedInstalledPetPreview(value) || isAllowedDefaultPetPreview(value) || isAllowedDataUrl(value) ? value : undefined;
 }
 
 export function installedPetSpritesheetUrl(petId: string, outfitId?: string): string {
@@ -85,9 +82,13 @@ const spriteStates = {
   thinking: { row: 8, frames: 6, duration: "1.55s" },
   wave: { row: 3, frames: 4, duration: "1.25s" },
   happy: { row: 4, frames: 5, duration: "1.35s" },
+  "walk-right": { row: 1, frames: 8, duration: "1.06s" },
+  "walk-left": { row: 2, frames: 8, duration: "1.06s" },
 } as const;
 
-export function SpriteFrame({ src, label, spriteLayout, state = "idle", size = "detail" }: { src?: string; label: string; spriteLayout?: PetSpriteLayout; state?: "idle" | "thinking" | "happy" | "wave"; size?: "thumb" | "detail" | "mini" }) {
+export type SpriteFrameState = keyof typeof spriteStates;
+
+export function SpriteFrame({ src, label, spriteLayout, state = "idle", size = "detail" }: { src?: string; label: string; spriteLayout?: PetSpriteLayout; state?: SpriteFrameState; size?: "thumb" | "detail" | "mini" }) {
   const safeSrc = safePetImage(src);
   if (!safeSrc) return <img src={defaultThumbUrl} alt="" />;
   const frame = spriteFrameSizes[size];
@@ -101,6 +102,44 @@ export function SpriteFrame({ src, label, spriteLayout, state = "idle", size = "
       {preview.animated && <animate attributeName="x" values={xValues} dur={sprite.duration} repeatCount="indefinite" calcMode="discrete" />}
     </image>
   </svg>;
+}
+
+export function PetPreviewCard({
+  src,
+  label,
+  spriteLayout,
+  previewFormat = "atlas",
+  previewWidth,
+  previewHeight,
+  state = "idle",
+  size = "detail",
+}: {
+  src?: string;
+  label: string;
+  spriteLayout?: PetSpriteLayout;
+  previewFormat?: "image" | "atlas";
+  previewWidth?: number;
+  previewHeight?: number;
+  state?: "idle" | "thinking" | "happy" | "wave";
+  size?: "thumb" | "detail" | "mini";
+}) {
+  const safeSrc = safePetImage(src);
+  if (!safeSrc) return <img src={defaultThumbUrl} alt="" />;
+  if (previewFormat === "image") {
+    const frame = spriteFrameSizes[size];
+    const aspect = previewWidth && previewHeight ? `${previewWidth} / ${previewHeight}` : "1 / 1";
+    return (
+      <div className={`pet-preview-image-shell sprite-${size}`} style={{ width: frame.width, height: frame.height, aspectRatio: aspect, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }} role="img" aria-label={label}>
+        <img
+          src={safeSrc}
+          alt={label}
+          style={{ width: "100%", height: "100%", objectFit: "contain", imageRendering: "auto" }}
+          onError={() => logPetsError("preview-image-failed", { label, size, src: imageDebug(safeSrc) })}
+        />
+      </div>
+    );
+  }
+  return <SpriteFrame src={src} label={label} spriteLayout={spriteLayout} state={state} size={size} />;
 }
 
 export function PetImage({ src, alt = "", debugLabel }: { src?: string; alt?: string; debugLabel: string }) {

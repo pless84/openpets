@@ -57,13 +57,13 @@ port-forwarded listeners, or shared/untrusted Wi-Fi; prefer an encrypted
 overlay with its own ACLs. A CGNAT-range endpoint is only an allowed private
 address classification, not an encryption boundary. Remote control configuration,
 client pairing, token rotation, and credential revocation can be managed directly
-in Control Center under Settings → Remote.
+in Control Center under Agents → Connections.
 
 ## Pet pool: multiple agents, multiple pets
 
 When the pet pool is disabled, every agent session that does not pass
 `--pet <id>` shares the single default pet. The **pet pool** preference (Control
-Center → Settings → General, `petPoolEnabled`, on by default) changes this so
+Center → Settings → Pets on desktop, `petPoolEnabled`, on by default) changes this so
 concurrent sessions each get their own pet from a user-configured ordered list.
 
 **How it works when enabled:**
@@ -151,11 +151,12 @@ are what the Control Center Integrations page and the CLI call.
 
 ## MCP server - `@open-pets/mcp`
 
-A standalone stdio MCP server (`open-pets-mcp`) for any MCP-capable agent. It
-registers exactly three tools - `openpets_status`, `openpets_react`,
+A standalone MCP server (`open-pets-mcp`) for any MCP-capable agent. Stdio is
+the default and registers exactly three tools - `openpets_status`, `openpets_react`,
 `openpets_say` - with Zod-validated input and read-only/idempotent annotations.
-On startup it acquires a lease, heartbeats every ~5s, and releases on transport
-close or SIGINT/SIGTERM. Shutdown marks the shared lease context as closing,
+Stdio starts one process and lease per agent session; `--pet <id>` keeps its
+existing per-session targeting behavior. On startup it acquires a lease,
+heartbeats every ~5s, and releases on transport close or SIGINT/SIGTERM. Shutdown marks the shared lease context as closing,
 stops timers, waits for in-flight startup and single-flight recovery from either
 the heartbeat timer or a reaction/say tool, then best-effort releases every
 retained lease ID exactly once before closing the server and exiting. A heartbeat
@@ -165,7 +166,17 @@ eventual recovery lease. No new recovery acquisition starts after teardown
 begins, so an agent that replaces an MCP process cannot leave a temporary second
 pool pet behind. Errors are sanitized so IPC paths/tokens/sockets never leak
 into tool output. It is spawned by the CLI (`runMcp()`) which forwards stdio and
-signals. `--pet <id>` targets a specific pet.
+signals.
+
+For multiple MCP clients that should share one process and the desktop's
+default-pet lease, run `openpets mcp --transport http --port 7901` once and
+configure each client with `http://127.0.0.1:7901/mcp` plus the bearer token
+printed to stderr when generated. If `OPENPETS_MCP_HTTP_TOKEN` is set, use that
+value instead; configured tokens are not printed. The server binds only to loopback, requires bearer auth,
+checks `Host` and `Origin`, and sends no CORS headers. Set
+`OPENPETS_MCP_HTTP_TOKEN` to reuse a token after restarting the server. HTTP
+mode is stateless and targets the default pet; use stdio with `--pet <id>` when
+you need isolated pet leases.
 
 > **Window confinement requires an installed pet.** Passing `--pet <id>` only
 > activates window confinement when the requested pet is actually installed. If
@@ -206,15 +217,17 @@ Ships both a config manager and a runtime plugin.
   registers `session.hook('prompt')` plus `tool.hook('execute.before'/'execute.after')`.
   Prompt starts thinking; before-tool classifies edit/write and test commands;
   failed foreign tools and `session.execution.failed` emit error; OpenPets' own
-  MCP tool failures are ignored; permission requests wait; and `session.idle`
-  emits success. Prompt and tool dispatches are serialized so they share one
+  MCP tool failures are ignored; permission requests wait; and
+  `session.execution.succeeded` emits success (`session.idle` is also accepted).
+  Prompt and tool dispatches are serialized so they share one
   lease acquisition. Unload aborts the event stream, disposes hook registrations,
   waits for an in-flight acquisition, and releases that lease. Work that was
   only queued does not acquire after unload. The lease is renewed with a 2s
-  buffer, and the same throttle windows as Claude apply. The optional
-  `excludeReactions` option is an array of reactions to suppress before IPC or
-  throttling. OpenCode 2.0 reads it from a native `plugins` entry, including
-  without a `pet` target:
+  buffer. The 20s speech and 3s permission cooldowns stay active; success and
+  error reactions bypass the 10s reaction cooldown, which still applies to
+  other reactions. The optional `excludeReactions` option is an array of
+  reactions to suppress before IPC or throttling. OpenCode 2.0 reads it from a
+  native `plugins` entry, including without a `pet` target:
 
   ```json
   {
@@ -227,6 +240,9 @@ Ships both a config manager and a runtime plugin.
   `openpets configure` still writes the tuple; the options object the plugin
   reads is the same either way. Invalid `pet` values fail setup instead of being
   dropped; unrecognized exclusion names are ignored.
+  Tool-hook failures and terminal execution failures are separate error
+  signals. If a failed tool also ends the execution, both can emit error
+  feedback; recoverable tool failures do not necessarily end the execution.
 - **Windows detection**: the desktop app checks user and global Scoop shim
   directories before falling back to `opencode` / `opencode.cmd` on `PATH`, so
   a Scoop installation is detectable even when Electron inherited an older
@@ -533,7 +549,7 @@ discovery-based behavior unchanged.
 | Agent | Config home | Runtime mechanism |
 |-------|-------------|-------------------|
 | Claude Code | `~/.claude/` (settings, MCP, `openpets.md`) | lifecycle hooks |
-| MCP (generic) | agent's MCP config | stdio MCP tools |
+| MCP (generic) | agent's MCP config | stdio or shared loopback Streamable HTTP tools |
 | OpenCode | `.opencode/` or `~/.config/opencode/` | plugin event hooks |
 | Cursor | `.cursor/mcp.json` + rules | MCP tools |
 | Zed | `~/.config/zed/settings.json` (platform-specific) | MCP tools |

@@ -22,6 +22,12 @@ leave the machine. A local socket gives low latency, no network exposure, and a
 natural place to enforce trust (a token + a private endpoint). The protocol is a
 **line-delimited JSON** request/response over a single connection per call.
 
+The socket has a three-second read-idle limit while receiving its request.
+After dispatch, a separate 150-second processing deadline bounds the connection,
+so full package validation is not interrupted by the framing timeout. A closed
+connection does not cancel an already dispatched installation; clients must
+inspect installed state before retrying an ambiguous result.
+
 ## Transports
 
 The client and server pick a transport per platform:
@@ -218,7 +224,7 @@ encryption or confidentiality.
 
 ### Control Center Setup & Pairing Flow
 
-Control Center provides UI management under **Settings → Remote**:
+Control Center provides UI management under **Agents → Connections**:
 
 1. **Status & Listener Configuration**: Disabled by default. Enabling requires entering an explicit concrete IPv4 bind address and port (no wildcard `0.0.0.0` or default autocomplete).
 2. **Transport Warning & Acknowledgement**: Enabling requires reading a prominent warning regarding raw unencrypted TCP and explicitly checking an acknowledgement of the private network requirement before the listener can be started.

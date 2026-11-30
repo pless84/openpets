@@ -1,3 +1,5 @@
+export { defaultWaitingAnimationDurationMs, normalizeWaitingAnimationDurationMs, waitingAnimationDurationOptions, type WaitingAnimationDurationMs } from "@open-pets/pet-format/animation";
+
 export interface OnboardingPreferenceLike {
   readonly onboardingCompleted?: unknown;
 }
@@ -56,6 +58,23 @@ export function normalizeBubbleDurationScale(value: unknown): BubbleDurationScal
   return bubbleDurationScaleOptions.find((option) => option.value === value)?.value ?? defaultBubbleDurationScale;
 }
 
+// Multiplier on Motion pet clip timing, applied on top of each clip's authored
+// playbackRate. Only faster speeds are offered: activity completion deadlines
+// are derived from authored durations, so slowing clips down could miss them.
+export const motionPlaybackSpeedOptions = [
+  { label: "1×", value: 1 },
+  { label: "1.25×", value: 1.25 },
+  { label: "1.5×", value: 1.5 },
+  { label: "1.75×", value: 1.75 },
+  { label: "2×", value: 2 },
+] as const;
+export type MotionPlaybackSpeedValue = typeof motionPlaybackSpeedOptions[number]["value"];
+export const defaultMotionPlaybackSpeed: MotionPlaybackSpeedValue = 1;
+
+export function normalizeMotionPlaybackSpeed(value: unknown): MotionPlaybackSpeedValue {
+  return motionPlaybackSpeedOptions.find((option) => option.value === value)?.value ?? defaultMotionPlaybackSpeed;
+}
+
 // Color scheme for transient speech bubbles. "system" follows the desktop's
 // dark mode setting.
 export const bubbleThemeOptions = ["light", "dark", "system"] as const;
@@ -105,13 +124,6 @@ export function normalizePetButtonsSize(value: unknown): PetButtonsSize {
   return value === "small" || value === "medium" || value === "large" ? value : defaultPetButtonsSize;
 }
 
-export const waitingAnimationDurationOptions = [
-  { value: 1010, label: "Normal" },
-  { value: 2200, label: "Relaxed" },
-] as const;
-export type WaitingAnimationDurationMs = typeof waitingAnimationDurationOptions[number]["value"];
-export const defaultWaitingAnimationDurationMs: WaitingAnimationDurationMs = waitingAnimationDurationOptions[0].value;
-
 /** Whether idle V2 pets follow the global cursor by default. */
 export const defaultIdleCursorGazeEnabled = true;
 
@@ -125,10 +137,6 @@ export const defaultAppearanceTheme: AppearanceTheme = "system";
 
 export function normalizeAppearanceTheme(value: unknown): AppearanceTheme {
   return appearanceThemeOptions.find((option) => option === value) ?? defaultAppearanceTheme;
-}
-
-export function normalizeWaitingAnimationDurationMs(value: unknown): WaitingAnimationDurationMs {
-  return waitingAnimationDurationOptions.find((option) => option.value === value)?.value ?? defaultWaitingAnimationDurationMs;
 }
 
 export function normalizePetScale(value: unknown): PetScaleValue {

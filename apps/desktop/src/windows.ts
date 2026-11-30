@@ -1,44 +1,51 @@
 import { realpath, stat } from "node:fs/promises";
 import { petSpritesheetMimeType, validateSvgSpritesheet } from "install-pet/spritesheet";
-import { readBoundedRegularFile } from "./pet-file-safety.js";
+import { readBoundedRegularFile } from "@open-pets/pet-format/node/files";
 import { join, resolve, relative } from "node:path";
 import sharp from "sharp";
 
-import { app, BrowserWindow, dialog, ipcMain, protocol, screen, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, screen, type IpcMainInvokeEvent, type WebContents } from "electron";
 
 import { getAgentSetupSnapshot, runAgentSetupAction, updateAgentSetupCommandPaths } from "./agent-setup.js";
 import { refreshAgentPetContent } from "./agent-pet-controller.js";
-import { bubbleDurationScaleOptions, bubbleScaleOptions, getAppStateSnapshot, getLastSeenWhatsNewVersion, hudScaleOptions, markWhatsNewSeen, normalizePetPoolOrder, petScaleOptions, resolveCompanionDisplayName, setPetPinned, setPetPoolOrder, updatePreferences } from "./app-state.js";
+import { bubbleDurationScaleOptions, bubbleScaleOptions, motionPlaybackSpeedOptions, getAppStateSnapshot, getLastSeenWhatsNewVersion, hudScaleOptions, markWhatsNewSeen, normalizePetPoolOrder, petScaleOptions, setPetPoolOrder, updatePreferences } from "./app-state.js";
 import { isDesktopNotificationMirrorSupported, sendDesktopNotificationMirrorTest, syncDesktopNotificationMirror } from "./desktop-notification-mirror.js";
 import { applyRoamingToAllPets } from "./pet-roaming-controller.js";
+import { getFullscreenStatus } from "./window-tracker.js";
 import { createAppIcon } from "./assets.js";
 import { getCatalogPageUiState, getCatalogSearchUiState, getCatalogUiState } from "./catalog.js";
 import { getCodexPetsUiState, importCodexPet, readCodexPetSpritesheet } from "./codex-pets.js";
-import { codexV2SpriteLayout, getCodexPetSpriteLayout, maxCodexSpritesheetBytes, type CodexPetSpriteLayout } from "./codex-pets-core.js";
+import { getCodexPetSpriteLayout, type CodexPetSpriteLayout } from "@open-pets/pet-format/sprite-layout";
 import { setConfinementEnabled } from "./confinement-manager.js";
 import { setCrossDisplayRoamingEnabled } from "./display.js";
 import { getActiveLocale, getActiveMessages, LOCALE_LABELS, SUPPORTED_LOCALES, setLocaleFromPreference, t, type Locale, type LocalePreference } from "./i18n/index.js";
 import { applyExternalPetSay, getDefaultPetPluginBubbles, recoverDefaultPetMouseInterop, refreshDefaultPetContent, resetDefaultPetToInitialPosition } from "./default-pet-controller.js";
-import { readInstalledPetMetadata, readInstalledPetSpriteLayout, readInstalledPetSpritesheet } from "./installed-pet-layout.js";
-import { defaultOutfitId, isSafeOutfitId } from "./pet-wardrobe-core.js";
-import { getPetWardrobeSnapshot, updatePetWardrobe } from "./pet-wardrobe.js";
-import { getPetActivities, playPetActivity, readInstalledActivityAsset, setPetActivityEnabled } from "./pet-activities.js";
+import { readInstalledMotionClip, readInstalledPetPackage, readInstalledPetPresentation, readInstalledPetPreview } from "./installed-pet-layout.js";
+import { describePetAnimations } from "./pet-animation-catalog.js";
+import type { PetAnimationCatalog } from "./pet-animation-catalog-types.js";
+import { defaultOutfitId, isSafeOutfitId } from "@open-pets/pet-format/wardrobe";
+import { getPetWardrobeSnapshot, retryPetOutfit, subscribePetWardrobeChanges, updatePetWardrobe } from "./pet-wardrobe.js";
+import { getRenderedOutfits, subscribeRenderedOutfits } from "./pet-wardrobe-render-state.js";
+import { getPetActivities, playPetActivity, readPetActivityPreview, setPetActivityEnabled } from "./pet-activities.js";
 import { installControlCenterPetActivitiesIpcHandlers } from "./control-center-pet-activities-ipc.js";
+import { installControlCenterCompanionsIpcHandlers } from "./control-center-companions-ipc.js";
+import { ensureCompanion, getCompanionSnapshot, setPrimaryCompanion, updateCompanion, setPluginPresenter } from "./app-state.js";
+import { reconcileCompanionRuntime } from "./companion-runtime.js";
+import { installControlCenterAppLauncherIpcHandlers } from "./control-center-app-launcher-ipc.js";
+import { getAppLauncherService, pickAppLauncherTarget } from "./app-launcher-runtime.js";
 import { refreshAllPetWindows, refreshPetWindowsForPetId } from "./pet-window-refresh.js";
-import { refreshPetGazePreference } from "./pet-window.js";
+import { refreshPetGazePreference, setPetWindowOverlaySuppressed } from "./pet-window.js";
 import { getLanStatusSnapshot, isDefaultPetAwayForLan } from "./lan-controller.js";
 import { validatePreferencePatch } from "./preference-patch.js";
 import { refreshPinnedPetContent, syncPinnedPets } from "./pinned-pet-controller.js";
-import { maxPinnedPets } from "./pinned-pets.js";
 import { assertSafePetId, getPetDir } from "./pet-paths.js";
-import { debug, error as logError, warn } from "./logger.js";
+import { debug, error as logError, info, warn } from "./logger.js";
 import {
   getPluginService,
   type PluginConfigSoundPickResult,
   type PluginServiceResult,
 } from "./plugin-service.js";
-import { builtInPet, builtInPetOutfitFileName } from "./built-in-pet.js";
-import { defaultPetSprite, getConfiguredSpriteStates, reactionAnimationMetadata, selectableAnimationMetadata, waitingAnimationDurationOptions } from "./reaction-animation-mapping.js";
+import { builtInPet } from "./built-in-pet.js";
 import { readSafePluginManifest } from "./plugin-manifest-reader.js";
 import { registerSessionMediaProtocol } from "./session-media-cache.js";
 import { registerPluginAssetProtocol } from "./plugin-asset-protocol.js";
@@ -47,8 +54,12 @@ import { installControlCenterAgentSetupIpcHandlers } from "./control-center-agen
 import { openExternalUrl } from "./external-url-opener.js";
 import { installControlCenterRemoteIpcHandlers } from "./control-center-remote-ipc.js";
 import { installControlCenterWhatsNewIpcHandlers } from "./control-center-whats-new-ipc.js";
+import { installControlCenterAnnouncementsIpcHandlers } from "./control-center-announcements-ipc.js";
+import { AnnouncementsService } from "./announcements-service.js";
 import { isWhatsNewPreviewEnabled, whatsNewEntries } from "./whats-new.js";
-import { getPetAssistantConversationController } from "./pet-assistant-host.js";
+import { getPetAssistantConversationController, getPetAssistantService, holdPetAssistantConversationSwitch, selectPetAssistantConversation } from "./pet-assistant-host.js";
+import { companionConversationId } from "./v5-conversation-store.js";
+import { PrimaryCompanionSelection } from "./primary-companion-selection.js";
 import { clearConversationHistory, deleteConversationHistoryMessage, getConversationHistory } from "./pet-assistant-history-ipc.js";
 import { checkForGitHubReleaseUpdate, getCurrentAppVersion, getUpdateStatus, openUpdateReleasePage } from "./update-checker.js";
 import { getRemoteControlService } from "./remote-control-service.js";
@@ -67,54 +78,69 @@ import { installPet, installPetFromFolder, installPetFromZipFile, installPetWard
 type InternalUiWindowKind = "control-center";
 export type { ControlCenterRoute } from "./control-center-route.js";
 let controlCenterWindow: BrowserWindow | null = null;
+
+function broadcastWardrobeChanged(petId: string): void {
+  if (!controlCenterWindow || controlCenterWindow.isDestroyed()) return;
+  controlCenterWindow.webContents.send("openpets:pet-wardrobe-changed", petId);
+}
+
 let internalUiHandlersInstalled = false;
 let pendingControlCenterRouteTarget: ControlCenterRouteTarget | null = null;
-let pendingDockTimer: NodeJS.Timeout | null = null;
-let lastDockHideAt = 0;
 let controlCenterProviderIpc: ControlCenterProviderIpcLifecycle | null = null;
-const dockHideShowCooldownMs = 1100;
+let announcementsService: AnnouncementsService | null = null;
+
+async function preparePrimaryConversation(companionId: string): Promise<void> {
+  const companion = getCompanionSnapshot().companions.find((item) => item.id === companionId);
+  if (!companion || !getAppStateSnapshot().pets.installed.some((pet) => pet.id === companion.petId && !pet.broken)) {
+    throw new Error(`Companion is not available: ${companionId}`);
+  }
+  if (getPetAssistantService()) {
+    await selectPetAssistantConversation(companionConversationId(companionId));
+  }
+}
+
+const primaryCompanionSelection = new PrimaryCompanionSelection({
+  getSnapshot: getCompanionSnapshot,
+  getCompanionIdForPet: (petId) => ensureCompanion(petId).id,
+  prepare: preparePrimaryConversation,
+  setPrimary: setPrimaryCompanion,
+  setDefaultPet: setDefaultInstalledPet,
+  hold: holdPetAssistantConversationSwitch,
+});
 
 function hasOpenInternalUiWindows(): boolean {
   if (controlCenterWindow && !controlCenterWindow.isDestroyed()) return true;
   return false;
 }
 
+/**
+ * On macOS OpenPets is a menu bar app: it appears in the Dock and ⌘-Tab only
+ * while Control Center is open. The activation policy applies immediately,
+ * unlike app.dock.hide()/show() (TransformProcessType), which is asynchronous
+ * and can leave the app unable to take focus or update the cursor.
+ */
 function syncDockVisibilityForInternalUi(): void {
   if (process.platform !== "darwin") return;
-  const dock = app.dock;
-  if (!dock) return;
-
-  if (pendingDockTimer) {
-    clearTimeout(pendingDockTimer);
-    pendingDockTimer = null;
-  }
 
   if (hasOpenInternalUiWindows()) {
-    const elapsedSinceHide = Date.now() - lastDockHideAt;
-    const delayMs = elapsedSinceHide < dockHideShowCooldownMs ? dockHideShowCooldownMs - elapsedSinceHide : 0;
-    pendingDockTimer = setTimeout(() => {
-      pendingDockTimer = null;
-      dock.setIcon(createAppIcon());
-      dock.show();
-    }, delayMs);
+    app.dock?.setIcon(createAppIcon());
+    app.setActivationPolicy("regular");
   } else {
-    dock.hide();
-    lastDockHideAt = Date.now();
+    app.setActivationPolicy("accessory");
   }
 }
 
 function getSettingsStateSnapshot(): {
-  preferences: Pick<ReturnType<typeof getAppStateSnapshot>["preferences"], "openDefaultPetOnLaunch" | "appearanceTheme" | "petScale" | "hudScale" | "bubbleScale" | "bubbleDurationScale" | "bubbleTheme" | "notificationMirrorEnabled" | "notificationMirrorIncludeBody" | "notificationMirrorIgnoredApps" | "waitingAnimationDurationMs" | "idleCursorGazeEnabled" | "reactionAnimationOverrides" | "petPoolOrder" | "petPoolEnabled" | "pinnedPets" | "petConfinementEnabled" | "petCrossDisplayEnabled" | "petGravityEnabled" | "petBounciness" | "petFloorFriction" | "personality" | "voiceAssistantShortcut" | "chatShortcut" | "petToggleShortcut" | "showChatButton" | "showTalkButton" | "petButtonsPosition" | "petButtonsSize">;
+  preferences: Pick<ReturnType<typeof getAppStateSnapshot>["preferences"], "openDefaultPetOnLaunch" | "appearanceTheme" | "petScale" | "hudScale" | "bubbleScale" | "bubbleDurationScale" | "motionPlaybackSpeed" | "bubbleTheme" | "notificationMirrorEnabled" | "notificationMirrorIncludeBody" | "notificationMirrorIgnoredApps" | "waitingAnimationDurationMs" | "idleCursorGazeEnabled" | "petPoolOrder" | "petPoolEnabled" | "petConfinementEnabled" | "petCrossDisplayEnabled" | "petGravityEnabled" | "petBounciness" | "petFloorFriction" | "personality" | "voiceAssistantShortcut" | "chatShortcut" | "petToggleShortcut" | "showChatButton" | "showTalkButton" | "petButtonsPosition" | "petButtonsSize">;
   petScaleOptions: typeof petScaleOptions;
   hudScaleOptions: typeof hudScaleOptions;
   bubbleScaleOptions: typeof bubbleScaleOptions;
   bubbleDurationScaleOptions: typeof bubbleDurationScaleOptions;
+  motionPlaybackSpeedOptions: typeof motionPlaybackSpeedOptions;
   /** Whether desktop notification mirroring can run on this platform (Linux only). */
   notificationMirrorSupported: boolean;
   /** Non-broken, non-built-in installed pets available for pool selection. */
   petPoolCandidates: ReadonlyArray<{ readonly id: string; readonly displayName: string }>;
-  /** Maximum number of pets that can be pinned at the same time. */
-  pinnedPetsLimit: number;
   voiceAssistantShortcutStatus: ReturnType<typeof getVoiceAssistantShortcutSnapshot>;
   chatShortcutStatus: ReturnType<typeof getChatShortcutSnapshot>;
   petToggleShortcutStatus: ReturnType<typeof getPetToggleShortcutSnapshot>;
@@ -128,16 +154,15 @@ function getSettingsStateSnapshot(): {
       hudScale: state.preferences.hudScale,
       bubbleScale: state.preferences.bubbleScale,
       bubbleDurationScale: state.preferences.bubbleDurationScale,
+      motionPlaybackSpeed: state.preferences.motionPlaybackSpeed,
       bubbleTheme: state.preferences.bubbleTheme,
       notificationMirrorEnabled: state.preferences.notificationMirrorEnabled,
       notificationMirrorIncludeBody: state.preferences.notificationMirrorIncludeBody,
       notificationMirrorIgnoredApps: state.preferences.notificationMirrorIgnoredApps,
       waitingAnimationDurationMs: state.preferences.waitingAnimationDurationMs,
       idleCursorGazeEnabled: state.preferences.idleCursorGazeEnabled,
-      reactionAnimationOverrides: state.preferences.reactionAnimationOverrides,
       petPoolOrder: state.preferences.petPoolOrder,
       petPoolEnabled: state.preferences.petPoolEnabled,
-      pinnedPets: state.preferences.pinnedPets,
       petConfinementEnabled: state.preferences.petConfinementEnabled,
       petCrossDisplayEnabled: state.preferences.petCrossDisplayEnabled,
       petGravityEnabled: state.preferences.petGravityEnabled,
@@ -156,11 +181,11 @@ function getSettingsStateSnapshot(): {
     hudScaleOptions,
     bubbleScaleOptions,
     bubbleDurationScaleOptions,
+    motionPlaybackSpeedOptions,
     notificationMirrorSupported: isDesktopNotificationMirrorSupported(),
     petPoolCandidates: state.pets.installed
       .filter((p) => !p.builtIn && !p.broken && p.id !== state.preferences.defaultPetId)
       .map(({ id, displayName }) => ({ id, displayName })),
-    pinnedPetsLimit: maxPinnedPets,
     voiceAssistantShortcutStatus: getVoiceAssistantShortcutSnapshot(),
     chatShortcutStatus: getChatShortcutSnapshot(),
     petToggleShortcutStatus: getPetToggleShortcutSnapshot(),
@@ -178,62 +203,6 @@ function getI18nSnapshot(): {
     localePreference: getAppStateSnapshot().preferences.locale,
     availableLocales: SUPPORTED_LOCALES.map((value) => ({ value, label: LOCALE_LABELS[value] })),
     messages: getActiveMessages(),
-  };
-}
-
-async function getDashboardSnapshot(): Promise<{
-  readonly defaultPet: { readonly id: string; readonly displayName: string; readonly assetName: string; readonly petName?: string; readonly previewSpriteUrl: string; readonly spriteLayout: CodexPetSpriteLayout };
-  readonly installedPetCount: number;
-  readonly catalog: { readonly source: string; readonly total?: number; readonly page?: number; readonly pageCount?: number; readonly error?: string };
-  readonly plugins: { readonly installed: number; readonly enabled: number; readonly broken: number };
-  readonly updateStatus: ReturnType<typeof getUpdateStatus>;
-  readonly activity: Pick<ReturnType<typeof getAppStateSnapshot>["activity"], "messagesSent" | "reactionsSent" | "reactionCounts" | "perPetActivityCounts" | "lastActivityAt">;
-}> {
-  const state = getAppStateSnapshot();
-  const defaultPet = state.pets.installed.find((pet) => pet.id === state.preferences.defaultPetId && !pet.broken) ?? state.pets.installed[0];
-  const assetName = defaultPet?.displayName ?? "OpenPets";
-  const personalName = state.preferences.personality?.petName;
-  const companionDisplayName = resolveCompanionDisplayName(personalName, assetName);
-  const preview = await getDefaultPetPreviewSpriteInfo();
-  const catalog = await getCatalogUiState().catch((error: unknown) => ({ source: "error" as const, pets: [], total: undefined, page: undefined, pageCount: undefined, error: error instanceof Error ? error.message : "Catalog unavailable." }));
-  const pluginSnapshot = await getPluginService().getSnapshot().catch((error: unknown) => {
-    warn("ui", "dashboard plugin snapshot unavailable", { error: error instanceof Error ? error.message : String(error) });
-    return { plugins: [] } as const;
-  });
-  const installedPlugins = pluginSnapshot.plugins.length;
-  const brokenPlugins = pluginSnapshot.plugins.filter((plugin) => Boolean(plugin.brokenReason)).length;
-  const enabledPlugins = pluginSnapshot.plugins.filter((plugin) => plugin.enabled && !plugin.brokenReason).length;
-
-  return {
-    defaultPet: {
-      id: defaultPet?.id ?? state.preferences.defaultPetId,
-      displayName: companionDisplayName,
-      assetName,
-      petName: personalName,
-      previewSpriteUrl: `openpets-pet-preview://spritesheet/default?v=${encodeURIComponent(preview.version)}`,
-      spriteLayout: preview.spriteLayout,
-    },
-    installedPetCount: state.pets.installed.length,
-    catalog: {
-      source: catalog.source,
-      total: catalog.total,
-      page: catalog.page,
-      pageCount: catalog.pageCount,
-      error: catalog.error,
-    },
-    plugins: {
-      installed: installedPlugins,
-      enabled: enabledPlugins,
-      broken: brokenPlugins,
-    },
-    updateStatus: getUpdateStatus(),
-    activity: {
-      messagesSent: state.activity.messagesSent,
-      reactionsSent: state.activity.reactionsSent,
-      reactionCounts: state.activity.reactionCounts,
-      perPetActivityCounts: state.activity.perPetActivityCounts,
-      lastActivityAt: state.activity.lastActivityAt,
-    },
   };
 }
 
@@ -266,21 +235,23 @@ export function installInternalUiHandlers(): void {
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     getAppStateSnapshot,
     getSettingsStateSnapshot,
-    readInstalledPetSpriteLayout,
+    readInstalledPetPresentation,
     getCatalogUiState,
     getCatalogPageUiState,
     getCatalogSearchUiState,
     getCodexPetsUiState,
-    setDefaultInstalledPet,
+    setDefaultInstalledPet: (petId) => primaryCompanionSelection.setDefaultPet(petId),
     refreshDefaultPetContent,
     recoverDefaultPetMouseInterop,
     broadcastDashboardRefresh,
     normalizePetPoolOrder,
     setPetPoolOrder,
-    setPetPinned,
     syncPinnedPets,
     getPetWardrobeSnapshot,
+    getPetAnimations,
+    getPetAnimationClip,
     updatePetWardrobe,
+    retryPetOutfit,
     installPetWardrobe,
     refreshPetWindowsForPetId,
     installPet,
@@ -301,6 +272,33 @@ export function installInternalUiHandlers(): void {
     getPetActivities,
     setPetActivityEnabled,
     playPetActivity,
+  });
+
+  installControlCenterCompanionsIpcHandlers({
+    registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
+    authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
+    getCompanionSnapshot,
+    setPrimaryCompanion: (id) => primaryCompanionSelection.setPrimary(id),
+    updateCompanion,
+    setPluginPresenter,
+    isPluginInstalled: async (pluginId) =>
+      (await getPluginService().getSnapshot()).plugins.some((plugin) => plugin.id === pluginId),
+    afterPresenterMutation: broadcastDashboardRefresh,
+    afterMutation: () => {
+      reconcileCompanionRuntime();
+      broadcastDashboardRefresh();
+      // The tray names the primary pet; renames and primary changes must show there.
+      void import("./tray.js")
+        .then(({ refreshTrayMenu }) => refreshTrayMenu())
+        .catch((error: unknown) => warn("ui", "tray refresh after companion change failed", { error: error instanceof Error ? error.message : String(error) }));
+    },
+  });
+
+  installControlCenterAppLauncherIpcHandlers<IpcMainInvokeEvent>({
+    registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
+    authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
+    service: getAppLauncherService(),
+    pickTarget: (event) => pickAppLauncherTarget(event.sender, t("settings.launchers.pickerTitle")),
   });
 
   ipcMain.handle("openpets:get-settings-state", (event) => {
@@ -358,9 +356,9 @@ export function installInternalUiHandlers(): void {
     return clearConversationHistory(getPetAssistantConversationController());
   });
 
-  ipcMain.handle("openpets:get-dashboard-snapshot", async (event) => {
+  ipcMain.handle("openpets:get-fullscreen-status", (event) => {
     assertAllowedSender(event, ["control-center"]);
-    return getDashboardSnapshot();
+    return getFullscreenStatus();
   });
 
   ipcMain.handle("openpets:teams-snapshot", (event) => {
@@ -438,11 +436,6 @@ export function installInternalUiHandlers(): void {
     return getManagerCheckInService().setDevicePaused(paused);
   });
 
-  ipcMain.handle("openpets:get-reaction-animation-settings", async (event) => {
-    assertAllowedSender(event, ["control-center"]);
-    return getReactionAnimationSettingsSnapshot();
-  });
-
   installControlCenterPluginIpcHandlers({
     registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
     authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
@@ -482,6 +475,21 @@ export function installInternalUiHandlers(): void {
     logger: { debug: (message, fields) => debug("ui", message, fields) },
   });
 
+  installControlCenterAnnouncementsIpcHandlers({
+    registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
+    authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
+    getService: () => {
+      announcementsService ??= new AnnouncementsService({
+        userData: app.getPath("userData"),
+        version: getCurrentAppVersion(),
+        preview: !app.isPackaged && process.env.OPENPETS_ANNOUNCEMENTS_PREVIEW === "1",
+        openExternal: openExternalUrl,
+        log: (message, fields) => debug("ui", message, fields),
+      });
+      return announcementsService;
+    },
+  });
+
   controlCenterProviderIpc = installControlCenterProviderIpcHandlers({
     registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
     authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
@@ -495,9 +503,9 @@ export function installInternalUiHandlers(): void {
     const previousHudScale = getAppStateSnapshot().preferences.hudScale;
     const previousBubbleScale = getAppStateSnapshot().preferences.bubbleScale;
     const previousBubbleTheme = getAppStateSnapshot().preferences.bubbleTheme;
+    const previousMotionPlaybackSpeed = getAppStateSnapshot().preferences.motionPlaybackSpeed;
     const previousWaitingAnimationDurationMs = getAppStateSnapshot().preferences.waitingAnimationDurationMs;
     const previousIdleCursorGazeEnabled = getAppStateSnapshot().preferences.idleCursorGazeEnabled;
-    const previousOverrides = JSON.stringify(getAppStateSnapshot().preferences.reactionAnimationOverrides ?? {});
     const previousLocale = getActiveLocale();
     const previousPoolEnabled = getAppStateSnapshot().preferences.petPoolEnabled;
     const previousPersonalityPetName = getAppStateSnapshot().preferences.personality.petName;
@@ -521,7 +529,6 @@ export function installInternalUiHandlers(): void {
     }
     const state = updatePreferences(effectivePatch);
     if (validatedPatch.personality) debug("ui", "Pet Assistant personality preferences updated", { fields: Object.keys(validatedPatch.personality) });
-    const nextOverrides = JSON.stringify(state.preferences.reactionAnimationOverrides ?? {});
     const petButtonPrefsChanged = validatedPatch.showChatButton !== undefined
       || validatedPatch.showTalkButton !== undefined
       || validatedPatch.petButtonsPosition !== undefined
@@ -531,7 +538,7 @@ export function installInternalUiHandlers(): void {
       refreshDefaultPetContent();
       broadcastDashboardRefresh();
     }
-    if (state.preferences.petScale !== previousScale || state.preferences.hudScale !== previousHudScale || state.preferences.waitingAnimationDurationMs !== previousWaitingAnimationDurationMs || nextOverrides !== previousOverrides || petButtonPrefsChanged) {
+    if (state.preferences.petScale !== previousScale || state.preferences.hudScale !== previousHudScale || state.preferences.waitingAnimationDurationMs !== previousWaitingAnimationDurationMs || petButtonPrefsChanged) {
       refreshDefaultPetContent();
       refreshAgentPetContent();
       refreshPinnedPetContent();
@@ -541,6 +548,11 @@ export function installInternalUiHandlers(): void {
     if (bubbleLookChanged) {
       // Speech bubbles show on every pet role, including plugin-spawned pets and LAN visitors.
       refreshAllPetWindows("speech bubble change");
+    }
+    if (state.preferences.motionPlaybackSpeed !== previousMotionPlaybackSpeed) {
+      // Motion pets appear on every pet role, including plugin-spawned pets and LAN visitors.
+      debug("ui", "Motion playback speed changed", { from: previousMotionPlaybackSpeed, to: state.preferences.motionPlaybackSpeed });
+      refreshAllPetWindows("motion playback speed change");
     }
     if (validatedPatch.notificationMirrorEnabled !== undefined || validatedPatch.notificationMirrorIncludeBody !== undefined || validatedPatch.notificationMirrorIgnoredApps !== undefined) {
       syncDesktopNotificationMirror();
@@ -631,6 +643,28 @@ export function installInternalUiHandlers(): void {
 
 }
 
+function installedPetSource(petId: string): "personal" | "team" {
+  assertSafePetId(petId);
+  const pet = getAppStateSnapshot().pets.installed.find((candidate) => candidate.id === petId && !candidate.broken);
+  if (!pet) throw new Error("This pet is unavailable.");
+  return pet.source?.kind === "team" ? "team" : "personal";
+}
+
+async function getPetAnimations(petId: string, outfitId: string): Promise<PetAnimationCatalog> {
+  if (!isSafeOutfitId(outfitId)) throw new Error("Invalid outfit id.");
+  const petPackage = await readInstalledPetPackage(petId, installedPetSource(petId));
+  const catalog = describePetAnimations(petPackage, outfitId);
+  const shown = catalog.entries.filter((entry) => entry.preview).length;
+  debug("ui", "pet animations described", { petId, outfitId, format: catalog.format, entries: catalog.entries.length, shown });
+  return catalog;
+}
+
+async function getPetAnimationClip(petId: string, clipId: string): Promise<Uint8Array> {
+  const clip = await readInstalledMotionClip(petId, installedPetSource(petId), clipId, false);
+  debug("ui", "pet animation clip read", { petId, clipId, bytes: clip.bytes.byteLength });
+  return clip.bytes;
+}
+
 export function installInternalUiProtocol(): void {
   registerPluginAssetProtocol(protocol, getPluginService);
   registerSessionMediaProtocol(protocol);
@@ -656,32 +690,49 @@ export function installInternalUiProtocol(): void {
     try {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
       const url = new URL(request.url);
-      if (url.search || url.hash) return new Response(null, { status: 404 });
+      if (url.hash) return new Response(null, { status: 404 });
       if (url.hostname === "activity") {
         const parts = url.pathname.replace(/^\//, "").split("/").map(decodeURIComponent);
-        if (parts.length !== 2) return new Response(null, { status: 404 });
-        const [petId = "", activityId = ""] = parts;
-        return new Response(await readInstalledActivityAsset(petId, activityId), {
-          headers: { "Content-Type": "image/webp", "Cache-Control": "no-store" },
+        if (parts.length !== 3) return new Response(null, { status: 404 });
+        const [petId = "", activityId = "", outfitId = ""] = parts;
+        if (!isSafeOutfitId(outfitId)) return new Response(null, { status: 404 });
+        const keys = [...url.searchParams.keys()];
+        const allowed = ["windowId", "snapshotId", "presentationId"];
+        if (keys.some((key) => !allowed.includes(key)) || new Set(keys).size !== keys.length || (keys.length !== 0 && keys.length !== allowed.length)) return new Response(null, { status: 404 });
+        let target: { windowId: number; snapshotId: string; presentationId: string } | undefined;
+        if (keys.length) {
+          const windowId = Number(url.searchParams.get("windowId"));
+          const snapshotId = url.searchParams.get("snapshotId");
+          const presentationId = url.searchParams.get("presentationId");
+          if (!Number.isSafeInteger(windowId) || windowId <= 0 || !snapshotId || !presentationId) return new Response(null, { status: 404 });
+          target = { windowId, snapshotId, presentationId };
+        }
+        const preview = await readPetActivityPreview(petId, activityId, outfitId, target);
+        return new Response(preview.bytes, {
+          headers: { "Content-Type": preview.mimeType, "Cache-Control": "no-store" },
         });
       }
+      if (url.hostname === "clip") {
+        const parts = url.pathname.replace(/^\//, "").split("/").map(decodeURIComponent);
+        const keys = [...url.searchParams.keys()];
+        // Only first-frame posters are served here; animated previews read bytes over IPC.
+        const poster = url.searchParams.get("poster") === "1";
+        if (parts.length !== 2 || keys.length !== 1 || !poster) return new Response(null, { status: 404 });
+        const [petId = "", clipId = ""] = parts;
+        const clip = await readInstalledMotionClip(petId, installedPetSource(petId), clipId, true);
+        return new Response(clip.bytes, {
+          headers: { "Content-Type": clip.mimeType, "Cache-Control": "private, max-age=60" },
+        });
+      }
+      if (url.search) return new Response(null, { status: 404 });
       if (url.hostname !== "spritesheet") return new Response(null, { status: 404 });
       // `/{petId}` serves the base atlas; `/{petId}/{outfitId}` one wardrobe outfit.
       const [petId = "", outfitId, ...rest] = url.pathname.replace(/^\//, "").split("/").map((part) => decodeURIComponent(part));
       if (rest.length > 0 || (outfitId !== undefined && !isSafeOutfitId(outfitId))) return new Response(null, { status: 404 });
-      if (petId === builtInPet.id) {
-        // The built-in pet's wardrobe ships in the app bundle, not in the pets directory.
-        const fileName = outfitId === undefined || outfitId === defaultOutfitId ? defaultPetSprite.fileName : builtInPetOutfitFileName(outfitId);
-        if (!fileName) return new Response(null, { status: 404 });
-        const path = join(app.getAppPath(), "assets", fileName);
-        return new Response(await readBoundedRegularFile(path, maxCodexSpritesheetBytes, fileName), {
-          headers: { "Content-Type": petSpritesheetMimeType(path), "Cache-Control": "private, max-age=60" },
-        });
-      }
       assertSafePetId(petId);
       const pet = getAppStateSnapshot().pets.installed.find((candidate) => candidate.id === petId && !candidate.broken);
       if (!pet) return new Response(null, { status: 404 });
-      const spritesheet = await readInstalledPetSpritesheet(petId, pet.source?.kind === "team" ? "team" : "personal", outfitId);
+      const spritesheet = await readInstalledPetPreview(petId, pet.source?.kind === "team" ? "team" : "personal", outfitId);
       return new Response(spritesheet.bytes, {
         headers: {
           "Content-Type": spritesheet.mimeType,
@@ -697,18 +748,21 @@ export function installInternalUiProtocol(): void {
     try {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
       const url = new URL(request.url);
-      // `/default` follows the user's default pet; `/builtin` is always the bundled Hoodie Cat.
-      const isBuiltInRequest = url.pathname === "/builtin";
-      if (url.hostname !== "spritesheet" || (url.pathname !== "/default" && !isBuiltInRequest) || url.hash) return new Response(null, { status: 404 });
+      // `/default` follows the user's primary pet.
+      if (url.hostname !== "spritesheet" || url.pathname !== "/default" || url.hash) return new Response(null, { status: 404 });
       const version = url.searchParams.get("v");
       if ([...url.searchParams.keys()].some((key) => key !== "v") || (version !== null && !/^[a-z0-9_-]+-\d+-\d+$/.test(version))) return new Response(null, { status: 404 });
-      const { path, spriteLayout } = isBuiltInRequest
-        ? getBuiltInPetPreviewSpriteInfo()
-        : await getDefaultPetPreviewSpriteInfo();
-      const bytes = await readBoundedRegularFile(path, 100 * 1024 * 1024, "Pet preview spritesheet");
-      const mimeType = petSpritesheetMimeType(path);
-      if (mimeType === "image/svg+xml") {
-        validateSvgSpritesheet(bytes, spriteLayout.frameWidth * spriteLayout.columns, spriteLayout.frameHeight * spriteLayout.rows);
+      const preview = await getDefaultPetPreviewSpriteInfo();
+      let bytes: Buffer;
+      let mimeType: string;
+      if (preview.previewFormat === "image") {
+        ({ bytes, mimeType } = await readInstalledPetPreview(preview.petId, preview.source, preview.outfitId));
+      } else {
+        bytes = await readBoundedRegularFile(preview.path, 100 * 1024 * 1024, "Pet preview spritesheet");
+        mimeType = petSpritesheetMimeType(preview.path);
+        if (mimeType === "image/svg+xml") {
+          validateSvgSpritesheet(bytes, preview.spriteLayout.frameWidth * preview.spriteLayout.columns, preview.spriteLayout.frameHeight * preview.spriteLayout.rows);
+        }
       }
       return new Response(bytes, {
         headers: {
@@ -730,28 +784,57 @@ export function getControlCenterWindow(): BrowserWindow | null {
   return controlCenterWindow && !controlCenterWindow.isDestroyed() ? controlCenterWindow : null;
 }
 
-export function openControlCenterWindow(route: ControlCenterRoute = "dashboard"): void {
+/**
+ * Opening Control Center is an explicit request, so it comes in front of
+ * other apps. OpenPets runs without a Dock icon, and on macOS focusing a
+ * window does not activate such an app; activate it explicitly.
+ */
+function bringControlCenterToFront(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  if (process.platform === "darwin") {
+    app.focus({ steal: true });
+  }
+  window.focus();
+  window.moveTop();
+  info("ui", "control center bring to front", {
+    dockVisible: process.platform === "darwin" ? app.dock?.isVisible() ?? null : null,
+    focused: window.isFocused(),
+  });
+  // Activation is asynchronous on macOS; record whether it actually landed.
+  setTimeout(() => {
+    if (window.isDestroyed()) return;
+    const focusedWindow = BrowserWindow.getFocusedWindow();
+    info("ui", "control center focus settled", {
+      focused: window.isFocused(),
+      visible: window.isVisible(),
+      focusedWindowId: focusedWindow?.id ?? null,
+      controlCenterWindowId: window.id,
+    });
+  }, 400);
+}
+
+export function openControlCenterWindow(route: ControlCenterRoute = "pets"): void {
   openControlCenterWindowTarget({ route: normalizeControlCenterRoute(route) });
 }
 
 export function openControlCenterWindowTarget(target: ControlCenterRouteTarget): void {
   const safeTarget = normalizeControlCenterRouteTarget(target);
+  setPetWindowOverlaySuppressed(true);
   if (controlCenterWindow && !controlCenterWindow.isDestroyed()) {
     syncDockVisibilityForInternalUi();
-    if (controlCenterWindow.isMinimized()) controlCenterWindow.restore();
-    controlCenterWindow.show();
-    controlCenterWindow.focus();
+    bringControlCenterToFront(controlCenterWindow);
     routeControlCenterWindow(controlCenterWindow, safeTarget);
     return;
   }
 
-  // Near-square shape reads best for the control center; clamp to the work
-  // area so the window never spawns larger than small laptop screens.
+  // Wide enough for the sidebar plus the pet page's two side-by-side panels;
+  // clamp to the work area so it never spawns larger than small laptop screens.
   const { workAreaSize } = screen.getPrimaryDisplay();
   const window = new BrowserWindow({
     title: "OpenPets — Control Center",
-    width: Math.min(1020, Math.floor(workAreaSize.width * 0.9)),
-    height: Math.min(1000, Math.floor(workAreaSize.height * 0.9)),
+    width: Math.min(1200, Math.floor(workAreaSize.width * 0.9)),
+    height: Math.min(880, Math.floor(workAreaSize.height * 0.9)),
     minWidth: 820,
     minHeight: 620,
     show: false,
@@ -767,6 +850,8 @@ export function openControlCenterWindowTarget(target: ControlCenterRouteTarget):
   });
 
   controlCenterWindow = window;
+  const unsubscribeWardrobe = subscribePetWardrobeChanges(broadcastWardrobeChanged);
+  const unsubscribeRendered = subscribeRenderedOutfits(broadcastWardrobeChanged);
   // Capture webContents.id now, before it can ever be destroyed -- the
   // "closed" handler below fires after window.webContents is already gone,
   // and reading .webContents.id at that point throws "Object has been
@@ -794,11 +879,26 @@ export function openControlCenterWindowTarget(target: ControlCenterRouteTarget):
     void controlCenterProviderIpc?.cancelForSender(webContentsId, "Control Center renderer was lost.");
   });
   window.on("closed", () => {
+    unsubscribeWardrobe();
+    unsubscribeRendered();
     void controlCenterProviderIpc?.cancelForSender(webContentsId, "Control Center window was closed.");
     controlCenterWindow = null;
+    setPetWindowOverlaySuppressed(false);
     syncDockVisibilityForInternalUi();
   });
-  window.once("ready-to-show", () => { window.show(); window.focus(); });
+  window.on("focus", () => {
+    debug("ui", "control center focused", {});
+    setPetWindowOverlaySuppressed(true);
+    window.moveTop();
+  });
+  window.on("blur", () => {
+    debug("ui", "control center blurred", { focusedWindowId: BrowserWindow.getFocusedWindow()?.id ?? null });
+    setPetWindowOverlaySuppressed(false);
+  });
+  window.once("ready-to-show", () => {
+    setPetWindowOverlaySuppressed(true);
+    bringControlCenterToFront(window);
+  });
   pendingControlCenterRouteTarget = safeTarget;
   window.webContents.on("did-finish-load", () => {
     // Chromium remembers per-host zoom, which can override the initial
@@ -817,9 +917,7 @@ export function openControlCenterWindowTarget(target: ControlCenterRouteTarget):
 export function focusOpenTaskWindows(): void {
   syncDockVisibilityForInternalUi();
   if (controlCenterWindow && !controlCenterWindow.isDestroyed()) {
-    if (controlCenterWindow.isMinimized()) controlCenterWindow.restore();
-    controlCenterWindow.show();
-    controlCenterWindow.focus();
+    bringControlCenterToFront(controlCenterWindow);
   }
 }
 
@@ -836,7 +934,7 @@ export function broadcastManagerCheckInsRefresh(): void {
   }
 }
 
-function broadcastPluginRecordsRefresh(): void {
+export function broadcastPluginRecordsRefresh(): void {
   if (controlCenterWindow && !controlCenterWindow.isDestroyed()) {
     controlCenterWindow.webContents.send("openpets:plugins-refresh");
   }
@@ -925,62 +1023,54 @@ function getInternalUiWindowKindForWebContents(webContentsId: number): InternalU
   return null;
 }
 
-async function getReactionAnimationSettingsSnapshot(): Promise<unknown> {
-  const state = getAppStateSnapshot();
-  const preview = await getDefaultPetPreviewSpriteInfo();
-  return {
-    reactions: reactionAnimationMetadata.map((reaction) => ({
-      ...reaction,
-      label: t(`settings.reaction.${reaction.id}.label`),
-      description: t(`settings.reaction.${reaction.id}.description`),
-    })),
-    animations: selectableAnimationMetadata.map((animation) => ({
-      ...animation,
-      label: t(`settings.animation.${animation.id}.label`),
-      description: t(`settings.animation.${animation.id}.description`),
-    })),
-    sprite: { ...defaultPetSprite, ...preview.spriteLayout, states: getConfiguredSpriteStates(state.preferences.waitingAnimationDurationMs) },
-    waitingAnimationDurationMs: state.preferences.waitingAnimationDurationMs,
-    waitingAnimationDurationOptions: waitingAnimationDurationOptions.map((option) => ({
-      value: option.value,
-      label: option.value === 1010
-        ? t("settings.waitingAnimationDuration.normal")
-        : t("settings.waitingAnimationDuration.relaxed"),
-    })),
-    overrides: state.preferences.reactionAnimationOverrides ?? {},
-    previewSpriteUrl: `openpets-pet-preview://spritesheet/default?v=${encodeURIComponent(preview.version)}`,
-  };
-}
+type PetPreviewInfo =
+  | { readonly previewFormat: "atlas"; readonly path: string; readonly spriteLayout: CodexPetSpriteLayout; readonly version: string }
+  | { readonly previewFormat: "image"; readonly petId: string; readonly source: "personal" | "team"; readonly outfitId: string; readonly outfitSource: "committed" | "requested"; readonly previewWidth: number; readonly previewHeight: number; readonly version: string };
 
-function getBuiltInPetPreviewSpriteInfo(): { readonly path: string; readonly spriteLayout: CodexPetSpriteLayout } {
-  return {
-    path: join(app.getAppPath(), "assets", defaultPetSprite.fileName),
-    spriteLayout: codexV2SpriteLayout,
-  };
-}
-
-async function getDefaultPetPreviewSpriteInfo(): Promise<{ readonly path: string; readonly version: string; readonly spriteLayout: CodexPetSpriteLayout }> {
+/** Preview the primary pet, falling back to the built-in while an installed pet is unavailable. */
+async function getDefaultPetPreviewSpriteInfo(): Promise<PetPreviewInfo> {
   const state = getAppStateSnapshot();
-  const selected = state.pets.installed.find((pet) => pet.id === state.preferences.defaultPetId);
-  const builtInPath = getBuiltInPetPreviewSpriteInfo().path;
-  const usesInstalledCandidate = Boolean(selected && !selected.broken && !selected.builtIn);
+  const selected = state.pets.installed.find((pet) => pet.id === state.preferences.defaultPetId && !pet.broken);
+  if (!selected || selected.id === builtInPet.id) return getInstalledPetPreviewInfo(builtInPet.id);
   try {
-    const metadata = usesInstalledCandidate && selected
-      ? await readInstalledPetMetadata(selected.id, selected.source?.kind === "team" ? "team" : "personal")
-      : undefined;
-    const candidatePath = metadata && selected
-      ? join(getPetDir(selected.id, selected.source?.kind === "team" ? "team" : "personal"), metadata.spritesheetPath)
-      : builtInPath;
-    const spritesheet = await stat(candidatePath);
-    if (spritesheet.isFile() && spritesheet.size > 0 && spritesheet.size <= 100 * 1024 * 1024) {
-      const spriteLayout = metadata ? getCodexPetSpriteLayout(metadata) : codexV2SpriteLayout;
-      return { path: candidatePath, version: `${usesInstalledCandidate && selected ? selected.id : "builtin"}-${Math.round(spritesheet.mtimeMs)}-${spritesheet.size}`, spriteLayout };
-    }
-  } catch {
-    // Fall back to the bundled pet if an installed default disappears while Settings is open.
+    return await getInstalledPetPreviewInfo(selected.id);
+  } catch (error) {
+    warn("pet.window", "primary pet preview unavailable, showing the built-in pet", { petId: selected.id, error: error instanceof Error ? error.message : String(error) });
+    return getInstalledPetPreviewInfo(builtInPet.id);
   }
-  const fallback = await stat(builtInPath);
-  return { path: builtInPath, version: `builtin-${Math.round(fallback.mtimeMs)}-${fallback.size}`, spriteLayout: codexV2SpriteLayout };
+}
+
+async function getInstalledPetPreviewInfo(petId: string): Promise<PetPreviewInfo> {
+  const pet = getAppStateSnapshot().pets.installed.find((candidate) => candidate.id === petId);
+  if (!pet) throw new Error(`Pet is not installed: ${petId}`);
+  const source = pet.source?.kind === "team" ? "team" : "personal";
+  const petPackage = await readInstalledPetPackage(pet.id, source);
+  if (petPackage.format === "motion") {
+    const manifest = await stat(join(getPetDir(pet.id, source), "pet.json"));
+    const rendered = getRenderedOutfits(pet.id).find((entry) => entry.isCompanion);
+    const outfitId = rendered?.outfitId ?? (await getPetWardrobeSnapshot(pet.id))?.requested ?? defaultOutfitId;
+    return {
+      previewFormat: "image",
+      petId: pet.id,
+      source,
+      outfitId,
+      outfitSource: rendered?.outfitId ? "committed" : "requested",
+      previewWidth: petPackage.metadata.geometry.width,
+      previewHeight: petPackage.metadata.geometry.height,
+      version: `${pet.id}-${outfitId}-${Math.round(manifest.mtimeMs)}-${manifest.size}`,
+    };
+  }
+  const path = join(getPetDir(pet.id, source), petPackage.metadata.spritesheetPath);
+  const spritesheet = await stat(path);
+  if (!spritesheet.isFile() || spritesheet.size <= 0 || spritesheet.size > 100 * 1024 * 1024) {
+    throw new Error(`Pet spritesheet is unavailable: ${pet.id}`);
+  }
+  return {
+    previewFormat: "atlas",
+    path,
+    version: `${pet.id}-${Math.round(spritesheet.mtimeMs)}-${spritesheet.size}`,
+    spriteLayout: getCodexPetSpriteLayout(petPackage.metadata),
+  };
 }
 
 function getLaunchAtLoginState(): { supported: boolean; enabled: boolean } {

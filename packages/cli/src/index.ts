@@ -849,7 +849,8 @@ export function scaffoldPlugin(options: PluginNewOptions): { readonly dir: strin
     description: `${options.name} — ${template.description}`,
     runtime: "javascript",
     entry: "index.js",
-    sdkVersion: "3.0.0",
+    sdkVersion: "4.0.0",
+    minOpenPetsVersion: "5.0.0",
     permissions: template.permissions,
     configSchema: template.configSchema,
   };
@@ -867,7 +868,7 @@ export function scaffoldPlugin(options: PluginNewOptions): { readonly dir: strin
   }
   const packageJsonPath = join(targetDir, "package.json");
   if (!existsSync(packageJsonPath)) {
-    writeFileSync(packageJsonPath, `${JSON.stringify({ name: slugifyPluginName(options.name) || "openpets-plugin", private: true, type: "module", scripts: { test: "node test.js" }, devDependencies: { "@open-pets/plugin-sdk": "^3.0.0" } }, null, 2)}\n`, { encoding: "utf8" });
+    writeFileSync(packageJsonPath, `${JSON.stringify({ name: slugifyPluginName(options.name) || "openpets-plugin", private: true, type: "module", scripts: { test: "node test.js" }, devDependencies: { "@open-pets/plugin-sdk": "^5.0.0" } }, null, 2)}\n`, { encoding: "utf8" });
   }
   const readmePath = join(targetDir, "README.md");
   if (!existsSync(readmePath)) writeFileSync(readmePath, pluginReadmeTemplate(options, targetDir), { encoding: "utf8" });
@@ -1000,21 +1001,65 @@ function runClaudeMcpRemove(projectDir: string): void {
 
 async function runMcp(args: readonly string[]): Promise<void> {
   const entry = require.resolve("@open-pets/mcp");
+  const httpTransport = usesMcpHttpTransport(args);
   await new Promise<void>((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, [entry, ...args], { stdio: "inherit" });
-    const forwardSigint = (): void => { child.kill("SIGINT"); };
-    const forwardSigterm = (): void => { child.kill("SIGTERM"); };
-    process.once("SIGINT", forwardSigint);
-    process.once("SIGTERM", forwardSigterm);
-    child.on("error", rejectPromise);
-    child.on("exit", (code, signal) => {
+    const child = spawn(process.execPath, [entry, ...args], {
+      stdio: httpTransport ? ["pipe", "inherit", "inherit"] : "inherit",
+      env: httpTransport
+        ? { ...process.env, OPENPETS_MCP_WRAPPER_SHUTDOWN: "stdin-eof" }
+        : process.env,
+    });
+    const shutdownOnStdinEof = httpTransport && process.env.OPENPETS_MCP_WRAPPER_SHUTDOWN === "stdin-eof";
+    const removeSignalHandlers = (): void => {
       process.off("SIGINT", forwardSigint);
       process.off("SIGTERM", forwardSigterm);
+      process.stdin.off("end", forwardStdinEof);
+      if (shutdownOnStdinEof) process.stdin.pause();
+    };
+    const requestShutdown = (signal: NodeJS.Signals): void => {
+      removeSignalHandlers();
+      if (httpTransport && child.stdin) {
+        child.stdin.end();
+        return;
+      }
+      child.kill(signal);
+    };
+    const forwardSigint = (): void => { requestShutdown("SIGINT"); };
+    const forwardSigterm = (): void => { requestShutdown("SIGTERM"); };
+    const forwardStdinEof = (): void => { requestShutdown("SIGTERM"); };
+    process.once("SIGINT", forwardSigint);
+    process.once("SIGTERM", forwardSigterm);
+    if (shutdownOnStdinEof) {
+      process.stdin.once("end", forwardStdinEof);
+      process.stdin.resume();
+    }
+    child.on("error", (error) => {
+      removeSignalHandlers();
+      rejectPromise(error);
+    });
+    child.on("exit", (code, signal) => {
+      removeSignalHandlers();
       if (signal) { process.kill(process.pid, signal); return; }
       process.exitCode = code ?? 1;
       resolvePromise();
     });
   });
+}
+
+function usesMcpHttpTransport(args: readonly string[]): boolean {
+  let transport = "stdio";
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--transport") {
+      const next = args[index + 1];
+      if (next === "stdio" || next === "http") transport = next;
+      index += 1;
+    } else if (arg?.startsWith("--transport=")) {
+      const next = arg.slice("--transport=".length);
+      if (next === "stdio" || next === "http") transport = next;
+    }
+  }
+  return transport === "http";
 }
 
 async function getInstalledPets(client: Pick<ReturnType<typeof createOpenPetsClient>, "listPets">) {
@@ -1166,7 +1211,7 @@ function getWorkspacePackageVersion(packageName: string): string {
 }
 
 function printUsage(): void {
-  process.stdout.write("Usage:\n  openpets status\n  openpets doctor [--cwd <path>] [--json]\n  openpets pets\n  openpets react <reaction>\n  openpets say <message> [--reaction <reaction>]\n  openpets install <pet-id> | --from-zip <path> | --from-folder <path>\n  openpets configure [--agent claude|opencode|cursor|openclaw|zed|devin] [--pet <id>] [--cwd <path>] [--global] [--yes] [--force] [--with-rules|--rules-only|--remove-rules]\n  openpets plugin new <name> [--id <id>] [--dir <path>] [--author <name>]\n  openpets mcp [--pet <id>]\n  openpets hook --openpets-managed [--pet <id>]\n\nRun `openpets <command> --help` for command options.\n");
+  process.stdout.write("Usage:\n  openpets status\n  openpets doctor [--cwd <path>] [--json]\n  openpets pets\n  openpets react <reaction>\n  openpets say <message> [--reaction <reaction>]\n  openpets install <pet-id> | --from-zip <path> | --from-folder <path>\n  openpets configure [--agent claude|opencode|cursor|openclaw|zed|devin] [--pet <id>] [--cwd <path>] [--global] [--yes] [--force] [--with-rules|--rules-only|--remove-rules]\n  openpets plugin new <name> [--id <id>] [--dir <path>] [--author <name>]\n  openpets mcp [--pet <id>]\n  openpets mcp --transport http [--port <port>]\n  openpets hook --openpets-managed [--pet <id>]\n\nRun `openpets <command> --help` for command options.\n");
 }
 
 function printPluginUsage(): void {
@@ -1216,7 +1261,7 @@ function printConfigureUsage(): void {
 }
 
 function printMcpUsage(): void {
-  process.stdout.write("Usage:\n  openpets mcp [--pet <id>]\n\nStarts the OpenPets MCP server wrapper. This command is written into Claude MCP config by `openpets configure`.\n");
+  process.stdout.write("Usage:\n  openpets mcp [--pet <id>]\n  openpets mcp --transport http [--port <port>]\n\nStarts the OpenPets MCP server wrapper. Stdio is the default. HTTP mode starts one authenticated loopback server that shares the default pet across clients. Set OPENPETS_MCP_HTTP_TOKEN to reuse its bearer token.\n");
 }
 
 function printHookUsage(): void {

@@ -15,6 +15,46 @@ installation), `packages/install-pet/codemap.md` (standalone installer).
 
 ## What a pet is
 
+### Motion packages
+
+Motion artwork uses an explicit `format: "motion"` versioned manifest with
+named animated WebP clips, semantic bindings and shared logical geometry. It
+does not require a Classic spritesheet or the nine Classic visual slots.
+The shared contract and validation owners are
+`@open-pets/pet-format/package` and its Node `package-validation` subpath.
+
+Version 1 retains its published context/event vocabulary. Version 2 adds
+creator-owned companion `states` and finite `actions` instead; legacy
+`contexts`/`events` are rejected in v2 rather than silently ignored. Both versions
+require idle and directional movement bindings. The pure
+`@open-pets/pet-format/companion` resolver describes only the committed outfit
+and owner-supplied appearance revision. Classic packages remain supported through
+their own adapter. See [Motion pets](/motion-pets#companion-semantic-bindings)
+for semantics and the current runtime delivery boundary.
+
+Motion wardrobes add complete per-outfit bindings through the existing
+preference and schedule owners. The wardrobe contract has passed integrated
+checks and live synthetic-fixture verification. Motion activities also have
+integrated and live synthetic-contract coverage as described below; gaze remains
+unsupported. Classic pets retain their existing
+wardrobe, activity and gaze support. See [Motion pets](/motion-pets) and
+[Wardrobe](/wardrobe#motion-wardrobes) for the current delivery boundary.
+
+Desktop imports use the existing folder/ZIP transaction. Immutable per-revision
+snapshots keep lazy clip reads consistent during replacement. Main-process body
+intent remains separate from speech-bubble expiration; the renderer body
+coordinator chooses the artwork and reports finite completion or cancellation.
+Dragging interrupts immediately, while HUD updates retain the current canvas.
+Native frame timing and any authored per-clip pace replace the old global speed
+multiplier. Control Center uses a static neutral-frame image, not an atlas crop.
+
+The development-only `motion.json` replacement and
+`OPENPETS_MOTION_PREVIEW_DIR` path have been removed. Existing local experiments
+must be explicitly converted into a normal `pet.json` package; they are not
+silently treated as production packages. The bundled fallback remains Classic.
+
+### Published pet packages
+
 A pet package is small and asset-driven:
 
 - **`pet.json`** - metadata: `id`, `displayName`, `description`,
@@ -58,9 +98,15 @@ does not automatically rewrite or sanitize unsupported SVG into this profile.
 
 There are three sources a pet can come from at runtime:
 
-1. **Built-in pet** (`built-in-pet.ts`) - the bundled V2 Hoodie Cat spritesheet
-   that always works as a fallback, even offline with nothing installed. It uses
-   the exact 8×11 atlas, animated row 0 idle loop, and V2 cursor-glance cells.
+1. **Built-in pet** (`built-in-pet.ts`) - the Motion Hoodie Cat (`hoodie-cat-motion`)
+   bundled in `apps/desktop/assets/built-in-pet/`. `built-in-pet-installation.ts`
+   installs it into `userData/pets/` at startup whenever it is missing or differs
+   from the bundle, including missing or damaged clips, balls, and the thumbnail.
+   It renders through the normal installed Motion path. It is
+   protected (never removed) and is the fallback when any other pet is
+   unavailable, even offline. It includes fetch artwork, the Amber Raincoat
+   outfit and three activities. The Classic Hoodie Cat is no longer bundled; it
+   stays installable from the catalog as `hoodie-cat`.
 2. **Catalog pets** - downloaded from the public catalog and extracted into
    `userData/pets/{id}/`.
 3. **Codex pets** - locally-developed pets imported from `~/.codex/pets/`
@@ -76,24 +122,77 @@ schedule from Control Center and the pet context menu. Pets without a wardrobe
 are unchanged. The contract, resolution order, packaging, two-ZIP catalog
 distribution, and compatibility rules live in [Wardrobe](/wardrobe).
 
-## Activity packages
+## Pet detail page
 
-A full pet package may optionally declare `pet.json.activities`: at most 16
-one-shot animations separate from its reaction atlas and wardrobe. Each entry
+Control Center → **Pets** opens each pet as a full page (`pets/PetDetailPage.tsx`).
+The top shows a compact avatar idling in the previewed outfit, next to the pet's
+name, desktop visibility, primary choice, rename and **Wander around**. A sticky
+toolbar below it holds the **Outfit to preview** switch and, for Motion pets, the
+**Speed** buttons. The outfit switch previews another outfit's animations
+without changing what the pet wears; the Wardrobe section below still owns that
+choice. **What {name} can do** lists everything the pet can show in plain
+groups: just hanging out (idle variants), walking, when you click (`greet`),
+games (fetch), reactions (`acknowledge`, `celebrate`), while busy (companion
+states such as listening, thinking and focusing) and tricks (the pet's own
+activities). Every tile plays its animation while it is on screen (an
+IntersectionObserver stops off-screen tiles decoding) and falls back to the
+first-frame poster under reduced motion. Several animations for one moment
+(variants the runtime picks between at random) each get their own numbered tile.
+Variants often share a neutral first frame so they can blend into each other,
+which is why stills alone looked identical. States and reactions the pet has no artwork for are named in one line
+rather than hidden, so gaps are visible.
+
+The main process builds this list with `describePetAnimations`
+(`apps/desktop/src/pet-animation-catalog.ts`) from the committed semantic
+mapping in `resolveCompanionAppearance`. Still tiles use the first-frame PNG
+poster at `openpets-installed://clip/{petId}/{clipId}?poster=1`; playing Motion
+previews read the clip's bytes over the `openpets:get-pet-animation-clip` IPC
+and decode them onto a canvas, so they run at the same speed as the desktop pet
+(authored `playbackRate` × the user's Motion speed). Only clips declared by the
+installed manifest can be read.
+
+### Motion speed
+
+`motionPlaybackSpeed` is one global preference (1×, 1.25×, 1.5×, 1.75×, 2×;
+default 1×) set from Settings → Pets on desktop or the Speed buttons in the pet page
+toolbar. It multiplies every Motion clip's authored `playbackRate`; Classic
+pets are unaffected. Only speeds at or above authored timing are offered because
+activity completion deadlines are derived from authored durations. The host
+writes the value into the pet document as `data-motion-speed`
+(`pet-motion-render.ts`), changing it re-renders every pet window, and the pet
+preload hands it to the Motion player, which applies it from the next frame.
+
+## Idle Activities
+
+Control Center shows these animations as **Tricks** on the pet page. Each can
+be played once on the desktop pet or set to **Auto** to play now and then while
+idle. Each
+activity uses artwork matching the pet's rendered outfit; without a matching
+representation, it is skipped rather than switching the pet's clothes. Automatic
+play preferences and cooldowns belong to the activity and are shared across outfits.
+
+A Classic pet package may optionally declare `pet.json.activities`: at most 16
+logical one-shot animations separate from its reaction atlas. Each entry
 has a unique lowercase `id` matching `^[a-z0-9][a-z0-9_-]{0,31}$`, a trimmed
-`displayName` of 1–40 characters, `outfitId: "default"`, and the exact
-`spritesheetPath: "activities/{id}.webp"`. `frameCount` is an integer from 4
+`displayName` of 1–40 characters, a primary `outfitId` of `default` or a declared
+wardrobe outfit, and the exact `spritesheetPath: "activities/{id}.webp"`.
+Optional `outfitVariants` provide additional representations, each with a distinct
+declared outfit (or `default`) and exact path `activities/{id}.{outfitId}.webp`.
+The primary is not a fallback; an activity may exist only for a specific outfit.
+Each logical activity has at most 17 representations. Empty variants are omitted.
+For every representation, `frameCount` is an integer from 4
 through 32 and `fps` is an integer from 1 through 12. Their derived duration
 (`frameCount × 1000 / fps`) must be between 1000 and 12000 milliseconds,
 inclusive. Omitted activities are equivalent to an empty list.
 
 Each activity is a static, fully decodable WebP horizontal strip of exactly
 `192 × frameCount` pixels wide and 208 pixels high, not an animated WebP. Each
-file is limited to 2 MiB and all activity files together to 16 MiB. The
+file is limited to 2 MiB and all activity representations together to 16 MiB. The
 `activities/` directory must contain exactly the declared files: missing,
 extra, nested, mismatched, symlinked, or unsafe paths reject installation.
-`pet-activities-core.ts` owns the pure metadata and duration contract;
-`pet-file-safety.ts` owns bounded image reads and full decoding.
+`@open-pets/pet-format/activities` owns the pure metadata and duration contract;
+`@open-pets/pet-format/node/atlas-validation` owns bounded image validation,
+using the desktop's `pet-atlas-validation.ts` Sharp decoder adapter.
 
 Activities travel inside a complete pet folder or ZIP alongside `pet.json` and
 the base atlas, never as a standalone activity install root. ZIPs may use root
@@ -105,6 +204,41 @@ the existing install transaction. Packages without activities retain their
 existing installation behavior. Runtime reads of optional activity assets stay
 separate from base-atlas validation, so a damaged optional strip need not make
 the base pet unusable.
+
+### Motion activity contract
+
+Motion packages use the same logical activity IDs, outfit availability and
+preferences, but each representation names a finite root `animation` instead of
+declaring a Classic strip. The primary representation is not a fallback for
+another outfit. Playback runs introduction, main clip and ending once. Node
+package validation sums verified native durations divided by each clip's
+authored pace and enforces the same 1–12 second bounds across all phases.
+Motion activities use the package's existing clips and aggregate asset limits;
+there is no additional `activities/` artwork directory.
+
+The desktop integration has passed focused/integrated checks and live macOS
+synthetic-contract verification. Its host activity service owns
+the single quiet-opportunity cadence, logical cooldown history and reservations.
+The body coordinator owns admission and interruption for both formats. History
+is recorded when the first activity frame is presented, not merely requested.
+Ordinary cancellation is distinct from artwork failure and must not quarantine
+an otherwise valid activity.
+
+Motion activity admission uses its persistent semantic context. Classic admission
+instead follows the host's current busy presentation and reservation: an expired
+Classic reaction must not remain blocked by stale Motion-context state. A fresh
+busy presentation still cancels the Classic activity, including a repeated
+reaction with the same context.
+
+Motion carriers resolve against the actual committed appearance and immutable
+asset snapshot, not a saved outfit preference or a pending render. A pending
+outfit switch cancels activity and blocks new admission; a failed switch leaves
+the retained outfit's matching representations available. Activity results have
+their own generation and appearance target and cannot commit clothes or settle
+semantic reactions. The activity panel identifies its selected window/outfit;
+Motion previews show the first frame of the activity's introduction, or main
+clip when no introduction exists. Missing carriers disable playback without
+preventing preference changes.
 
 ## Teams-owned pets
 
@@ -121,18 +255,23 @@ the last approved Team state, while personal catalog and Codex pets remain
 isolated and are never overwritten or removed on ID collision. Removing the Team
 default falls back to the built-in pet.
 
-## Default, user-pinned, agent, and LAN pets
+## Companions, agent, and LAN pets
 
-Four distinct window roles, each with its own lifecycle:
+- **Companions** (`companion-carriers.ts`, `companion-carrier.ts`) - every
+  installed pet has exactly one persistent companion: a user-owned identity with
+  its own name, visibility, position, roaming choice and personality. Users
+  manage them in Control Center → **Companions** (a card per pet and its
+  pet page): **Make primary pet**, **Show on desktop** / **Hide from
+  desktop**, and Rename. One companion is the **primary** pet; it is the default
+  target for plugins and the pet you chat with. Primary is a routing choice, not
+  a different kind of window: all visible companions share one carrier
+  lifecycle, remember their positions and are clamped back onto a connected
+  display. A companion's name is also the name it uses in chat. Hiding a
+  companion never deletes its conversation, uninstalls it or resets plugin data.
+  The primary companion's carrier hosts the expandable in-pet attached Pet
+  Assistant chat panel (`default-pet-chat.ts`).
 
-- **Default pet** (`default-pet-controller.ts`) - the always-on companion shown
-  when enabled. Persistent. Remembers its position per connected monitor and
-  clamps it back into the visible work area after display changes. Shows
-  transient reactions and status badges, and hosts the expandable in-pet attached
-  Pet Assistant chat panel (`default-pet-chat.ts`).
-  Not lease-bound.
-
-The default carrier's compact composer and expanded chat are main-process-owned
+The primary carrier's compact composer and expanded chat are main-process-owned
 states. In expanded chat, the panel anchors 10px directly above the pet sprite and
 grows upward as content changes while the pet remains stationary at the bottom.
 Unpinned floating bubbles are suppressed during full chat, while assistant activity
@@ -151,24 +290,7 @@ precise Linux hit-mask shapes.
   Session lifetime is tracked via PID liveness: when a client process
   terminates, the lease is released within ~5 s and the pet window closes.
   See the lease model in [IPC and remote control](/ipc).
-- **User-pinned pets** (`pinned-pet-controller.ts`) - installed pets the user pins
-  with **Add to desktop** on their installed card or detail view in Control Center →
-  **Pets** (also managed in Settings → General). They are user-owned windows, independent
-  of agent sessions, plugins, and leases, and return when the app launches again.
-  Each pin remembers its own position and is clamped back onto a connected display.
-  Use **Remove from desktop**, or right-click the pinned pet and choose **Close pet**,
-  to remove only that pin. Quitting the app preserves pins for the next launch.
-  Uninstalling a pinned pet closes its window
-  but retains the pin, so reinstalling it brings the window back. Pins are limited
-  to eight extra, different pets and cannot target a broken, built-in, or current
-  default pet. The default companion is separate: adding a pin does not select a
-  new default, and the same pet ID cannot be pinned twice. Pinned pets can play their
-  installed native Pet Activities under the usual idle, outfit, and opt-in rules.
-  The implicit pet-pool
-  assignment skips pinned pets to avoid opening a second window for the same pet. See
-  [Pinned pets in the desktop app](/desktop#pinned-pets) for settings and pool behavior.
-
-All four roles are created by the `pet-window.ts` lifecycle facade as transparent, frameless,
+All roles are created by the `pet-window.ts` lifecycle facade as transparent, frameless,
 always-on-top windows. `pet-window-interaction.ts` owns the per-window mouse
 passthrough, drag, renderer lifecycle, recovery/watchdog, and IPC bridge driven
 through `pet-preload.cjs`.
@@ -200,6 +322,14 @@ click-through and impossible to grab. A cursor-probe watchdog in
 (`screen.getCursorScreenPoint()`), which keeps working even when forwarding is
 dead. The platform predicates live in `mouse-forwarding.ts`.
 
+Right-clicking a companion opens the consumer menu: global plugin actions
+(each presents through the plugin's assigned or primary pet), **Play fetch...**
+when the pet's current outfit supports it, a per-pet **Wander around** toggle,
+Outfit, Size and Flip, **Plugins...**, **Open Control Center** and **Hide
+{name}**. Clicking a pet plays its `greet` action (at most once every four
+seconds) when its artwork provides one. Temporary agent windows keep a minimal
+menu.
+
 Right-clicking any pet offers a **Size** submenu with the same global scale
 choices as Settings. The current size is checked; selecting another size saves
 the global pet and HUD scale preferences and refreshes the default and agent pet
@@ -217,15 +347,28 @@ upside-down flip.
 
 ## Reactions → animations → speech
 
-A **reaction** is a categorical pet state (thinking, editing, testing, waiting
-for permission, success, error, idle, …). The rendering pipeline turns a
-reaction into something visible:
+V5 companions are driven by **states** (`idle`, `listening`, `processing`,
+`speaking`, `resting`, `focusing`) and finite **actions** (`greet`,
+`acknowledge`, `celebrate`, plus package tricks), resolved against the bindings
+each pet package declares (`packages/pet-format/src/companion.ts`). Bindings are
+creator-owned: there is no user-facing reaction-mapping screen, and v5 ignores
+any reaction overrides saved by older versions.
 
-1. `reaction-animation-mapping.ts` resolves a reaction to a **sprite animation
-   state** (`resolveReactionSpriteState`). This mapping is **user-configurable** - users can override which animation a reaction plays, and overrides persist in
-   app state. The selectable animation states include idle, review, running,
-   waiting, waving, jumping, and failed; `waving` covers attention/notification
-   style reactions.
+The older categorical **reactions** (thinking, editing, testing, waiting, …)
+still drive coding-agent and LAN windows until those integrations migrate.
+
+Motion v2 maps coding work to `processing`, waiting to `listening`, and waving,
+success, and celebration to the current outfit's `greet`, `acknowledge`, and
+`celebrate` actions. The renderer uses its existing reaction playback rules
+for transitions, reduced motion, and direct interaction. Motion v1 continues
+to use the package's context and event bindings.
+
+Classic reactions drive sprite animations and speech through the following
+components.
+
+1. `@open-pets/pet-format/animation` resolves a reaction to a Classic **sprite
+   animation state** (`resolveReactionSpriteState`) using the fixed default
+   mapping.
 2. `reaction-messages.ts` picks a **speech message** from the pool for that
    reaction; `i18n/reactions/` provides the localized pools so speech matches the
    active locale (see [Internationalization](/i18n)).
@@ -233,28 +376,9 @@ reaction into something visible:
    shows speech bubbles, alert indicators, pinned HUDs, and status badges as
    requested. The sprite is sized by the pet scale preference; the pinned
    plugin HUD is sized by the separate HUD scale preference (`hudScale`, in
-   Settings → General next to pet scale), so HUD readability is independent of
-   pet size. The transient display (bubble) expires after a few seconds while
-   a busy status badge (`thinking`/`working`/`editing`/`running`/`testing`/
-   `waiting`) survives much longer; when the display reaction is gone, a badge
-   that resolves to a looping animation (`resolveEffectiveSpriteState`) keeps
-   the pet visibly animated, while a badge that resolves to a finite one-shot
-   (`waving`/`success`/`error`/`celebrating`) falls back to idle so terminal
-   reactions stay bounded.
-
-The waiting animation cycle is a global preference in Control Center → Settings
-→ Reactions. **Normal** keeps the default `1010` ms cycle and **Relaxed** uses
-`2200` ms. The renderer derives a fresh sprite-state table for the selected
-duration instead of mutating `defaultPetSprite.states`, so all other reaction
-mappings and animation durations stay unchanged. The setting applies to both
-built-in and installed pets; plugin-provided sprite overrides continue to use
-their own FPS and loop settings. Changing the preference refreshes open default
-and agent pet windows, and the duration is part of their render identity so
-already-open windows reload their CSS immediately. The Settings preview uses the
-same configured duration.
-
-This separation - mapping vs message vs render - is deliberate: agents and
-plugins speak in *reactions*, and the host owns *how* those look and sound.
+   Settings → Pets on desktop next to pet scale). A busy status badge that resolves to
+   a looping animation (`resolveEffectiveSpriteState`) keeps the pet animated
+   after the bubble expires, while a finite one-shot falls back to idle.
 
 ## Motion
 
@@ -266,10 +390,12 @@ so positions advance in lock-step with one `getAllDisplaysCached()` read per
 tick.
 
 `pet-roaming-controller.ts` is the host-side orchestrator: it registers every
-live pet (default and agent) with the engine and applies the active roaming
-configuration (gravity + bounce). When a pet is despawned the controller
-unregisters it before the window is destroyed, so the shared ticker never
-touches a closed window.
+live pet (default, agent, and pinned) with the engine and applies the active
+roaming configuration (gravity + bounce). A pinned pet is also exposed to
+plugins through its stable `pinned:<petId>` handle. Unpinning or destroying the
+window unregisters both views before the shared ticker can touch a closed
+window. The motion state and interpolation remain independent per handle while
+all pets share the same ticker and display-boundary rules.
 
 Releasing a drag with motion throws the pet like a ball. The pure physics lives
 in `pet-throw-core.ts` (release velocity from the last ~100 ms of pointer
@@ -287,7 +413,8 @@ and how much sideways speed each landing sheds; bounciness also feeds the engine
 gravity bounce.
 
 Plugin-driven movement (`plugin-sdk-routes.ts` → `plugin-pet-registry.ts`) feeds
-target vectors and physics overrides through the engine's public API
+target vectors and physics overrides for default, pinned, and plugin-spawned
+pets through the engine's public API
 (`motionMoveTo`, `motionSetPhysics`, `motionSetFollowCursor`). The engine is the
 **sole continuous position writer**; all per-pet step loops were eliminated to
 prevent jitter from competing writers. Sub-pixel fractional accumulators
@@ -368,8 +495,8 @@ also accepts local ZIP/folder imports and website install links.
 1. `getCatalogPet()` resolves the pet from the catalog (`catalog.ts`).
 2. `downloadPetZip()` streams the ZIP from `zip.openpets.dev`, validating magic
    bytes.
-3. `extractPetZip()` extracts with `yauzl` under strict entry validation
-   (`zip-safety.ts`): no path traversal, no symlinks, case-collision detection,
+3. The shared `@open-pets/pet-format/node/archive` extractor uses `yauzl` under strict entry validation
+   (`node/paths`): no path traversal, no symlinks, case-collision detection,
    size/file-count caps.
 4. Extraction is atomic (temp dir → rename) into `userData/pets/{id}/`, and
    `installPetState()` records it in app state.
@@ -484,7 +611,7 @@ entries, only stored/deflate compression, valid Unix modes, required files
 (`pet.json` + its selected `spritesheet.webp` or `spritesheet.svg`, plus
 `outfits/{id}.webp|svg` atlases only when the manifest declares a wardrobe — see [Wardrobe](/wardrobe)), and atomic extraction with private
 permissions. The pet `id` must match `^[a-z0-9][a-z0-9_-]{0,63}$` and cannot be
-`builtin`.
+`builtin` (the v4 built-in id, still reserved) or the built-in `hoodie-cat-motion`.
 
 ## Codex pets (local authoring)
 
@@ -496,10 +623,6 @@ scripts produce is in [Catalogs](/catalog), with release checks in
 [Testing and validation](/testing-and-validation).
 
 ### Codex sprite versions
-
-The bundled default Hoodie Cat uses the same V2 atlas contract as imported
-Codex V2 pets. Its public `builtin` identity and `Hoodie Cat` display name stay
-unchanged; only the desktop asset and runtime layout have been upgraded.
 
 OpenPets preserves the original Codex V1 package shape: an unmarked
 atlas with the nine standard `192×208` animation rows. It also imports V2 only
@@ -553,7 +676,7 @@ a small dead zone. Reactions, movement, dragging, plugin sprite
 overrides, and paused pets suspend gaze; V1 pets retain their existing idle
 behavior. A paused V2 pet retains the static neutral pose. Horizontal flips
 compensate the selected atlas cell so the pet still
-looks toward the cursor. Control Center → Settings → General exposes the
+looks toward the cursor. Control Center → Settings → Pets on desktop exposes the
 persisted **Idle cursor gaze** setting, enabled by default; disabling it keeps
 all V2 pets on the animated idle loop and stops the shared ticker, without
 changing reactions, movement, or V1 behavior. When enabled, cursor movement
@@ -595,14 +718,14 @@ images silently fall back to the default pet. This is the single most common
 
 | If you're touching… | Start in |
 |---------------------|----------|
-| How a reaction looks | `reaction-animation-mapping.ts` |
+| How a reaction looks | `packages/pet-format/src/animation.ts` |
 | What a pet says | `reaction-messages.ts` + `i18n/reactions/` |
 | Window behavior (drag, click-through, horizontal flip) | `pet-window.ts`, `pet-window-interaction.ts`, `pet-preload.cjs` |
 | Default vs agent visibility | `default-pet-controller.ts`, `agent-pet-controller.ts` |
-| Installing / extracting | `pet-installation.ts`, `zip-safety.ts` |
+| Installing / extracting | `pet-installation.ts`, `packages/pet-format/src/node/archive.ts` |
 | Standalone install | `packages/install-pet/` |
 | Local pet authoring | `codex-pets.ts` |
-| Outfits / wardrobe schedule | `pet-wardrobe-core.ts`, `pet-wardrobe.ts`, `renderer/src/pets/WardrobePanel.tsx` |
+| Outfits / wardrobe schedule | `packages/pet-format/src/wardrobe.ts`, `pet-wardrobe.ts`, `renderer/src/pets/use-pet-wardrobe.ts`, `renderer/src/pets/OutfitSchedule.tsx` |
 | Movement | `pet-motion-engine.ts` |
 | Display containment / cross-screen | `display.ts`, `confinement-manager.ts` |
 | Topology-change reclamp | `pet-display-coordinator.ts` → default and pet-controller reclamp leaves |

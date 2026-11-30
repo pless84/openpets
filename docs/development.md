@@ -17,9 +17,15 @@ their own doc, [Testing and validation](/testing-and-validation).
 - **`web/` uses Bun + Nuxt** and is a separate toolchain - its commands run from
   `web/` with `bun`, not pnpm. Only its data/catalog side is in scope here (see
   [Catalogs](/catalog)).
-- **Versioning**: packages align around SDK v3 / `manifestVersion 3`. The
+- **Versioning**: public npm packages align on major 5; plugin protocol SDK4
+  retains `manifestVersion: 3` and requires app v5. The
   workspace version is owned by the root `package.json`; do not duplicate a
   frozen version number in docs.
+- **Git LFS**: the bundled Motion Hoodie Cat clips under
+  `apps/desktop/assets/built-in-pet/` are stored with Git LFS. Install it once
+  (`brew install git-lfs`, then `git lfs install`) before cloning or pulling;
+  without it the clips check out as small pointer files and the desktop pet
+  fails validation. Packaging workflows check out with `lfs: true`.
 
 The authoritative structural map is the root `codemap.md` plus per-folder
 `codemap.md` files; read those before editing a subsystem.
@@ -43,20 +49,63 @@ All from the repo root unless noted (full list in root `package.json`):
 | `pnpm release:desktop` | macOS-local build, automatic SignPath Windows signing, and verified GitHub publication |
 | `pnpm release:npm` | Publish npm packages |
 | `pnpm plugins:*` | Plugin test/validate/package/publish/deploy (see below) |
+| `pnpm marketplace:validator:build` | Rebuild Studio's portable plugin validator from desktop validation source |
+| `pnpm marketplace:validator:check` | Verify the checked-in validator bundle is current |
+| `pnpm marketplace:validator:test` | Exercise package validation and publisher CLI behavior |
+| `pnpm marketplace:publish …` | Prepare, validate, reserve and submit immutable plugin releases through the API |
+| `pnpm marketplace:migrate …` | Plan, check, explicitly import and verify the complete existing inventory |
+| `pnpm marketplace:release:check …` | Check audited cutover inventory, public artifact integrity and release compatibility |
+
+### Evaluating Motion packages
+
+Build the desktop, then start an isolated capture profile:
+
+```sh
+pnpm --filter @open-pets/desktop build
+pnpm capture start --no-build --plugins ''
+pnpm capture control-center pets
+```
+
+Import the Motion folder or bounded ZIP through Pets, then select it normally.
+Once installed, the capture controls can select its stable package ID and send
+semantic reactions:
+
+```sh
+pnpm capture pet select <pet-id>
+pnpm capture react waving
+pnpm capture react success
+pnpm capture react thinking
+pnpm capture stop
+```
+
+Motion packages contain `pet.json` and their declared `clips/` assets. Shared
+metadata and Node asset validation check references, geometry, transparency,
+frame timing, full decoding and resource ceilings before installation. The
+shared desktop ZIP download/local-import, extracted-total and individual-file
+limits are 1 GiB. Motion clip and aggregate byte limits are also 1 GiB, allowing
+larger authored outfits without lowering quality. The 64-clip and 40-million
+decoded-pixel-per-clip guards remain; these byte limits are not runtime budgets.
+The 97.61 MiB genuine two-outfit reference fits without re-encoding for size. The
+standalone Classic catalog installer has its own policy and is not changed by
+this desktop limit. Keep generated artwork outside the repository.
+The former `motion.json`/`OPENPETS_MOTION_PREVIEW_DIR` experiment is removed; see
+[Motion pets](/motion-pets) for the explicit migration and acceptance boundary.
 
 ### Plugin DX commands
 
+For publication, use the [marketplace](/marketplace). The commands below prepare
+immutable artifacts offline; they do not publish, deploy or overwrite older-app
+catalog ZIPs. The old combined publish/release/deploy shortcuts are removed.
+
 | Command | Purpose |
 |---------|---------|
-| `openpets plugin new <name> --template <t>` | Scaffold an SDK v3 plugin |
+| `openpets plugin new <name> --template <t>` | Scaffold an SDK4 plugin |
 | `openpets plugin validate <dir>` | Validate a plugin locally |
 | `pnpm plugins:test` | Locale checks + official-plugin harness tests |
-| `pnpm plugins:check` | Dry-run the catalog package plan |
-| `pnpm plugins:package` | Build catalog + ZIP staging (no upload) |
-| `pnpm plugins:validate-release` | Pre-ship release gate |
-| `pnpm plugins:publish` | Upload ZIPs to R2 |
-| `pnpm plugins:validate-live` | Post-deploy live check |
-| `pnpm plugins:deploy` | Deploy the web catalog |
+| `pnpm plugins:check` | Validate source packages using temporary offline artifacts |
+| `pnpm plugins:package` | Prepare immutable v5 ZIPs and an explicit release index |
+| `pnpm plugins:validate-release` | Validate the prepared index and exact ZIPs |
+| `pnpm plugins:validate-release --legacy-catalog --live` | Explicit older-app catalog check |
 
 See [Plugin platform](/plugins) for the authoring workflow and
 [Testing and validation](/testing-and-validation) for what the validators
@@ -91,8 +140,8 @@ catch.
    a copied environment. The launch is bounded to 10 seconds; a timeout kills
    only the owned launcher and does not retry through Electron's shell opener,
    avoiding a possible duplicate browser launch.
-- Plugin authors using the installed app do not need this repo: open **Plugins →
-  Developer Mode → Load unpacked plugin folder** to validate, snapshot, watch, and
+- Plugin authors using the installed app do not need this repo: open **Marketplace →
+  Installed → Developer Mode → Load unpacked plugin folder** to validate, snapshot, watch, and
   reload a standalone plugin folder.
 - For plugin work, `pnpm dev:desktop:plugins` points the local loader at both
   `plugins/official` and `plugins/dev` (via `OPENPETS_DEV_PLUGIN_ROOTS`) so
@@ -105,7 +154,7 @@ catch.
 - To open the Control Center on a route during development, set
    `OPENPETS_DEV_ROUTE` before starting the Control Center-focused dev command,
    for example `OPENPETS_DEV_ROUTE=teams pnpm dev:desktop:control-center`.
-   Use one of the canonical `ControlCenterRoute` values (`dashboard`, `pets`,
+   Use one of the canonical `ControlCenterRoute` values (`pets`, `assistant`,
    `settings`, `plugins`, `integrations`, or `teams`). To open Settings directly
    on its Providers subtab, use `OPENPETS_DEV_ROUTE=providers pnpm dev:desktop:control-center`.
    The variable is ignored by packaged builds.
@@ -229,12 +278,17 @@ before uploading it.
 
 ### Web catalog
 
-Pet and plugin catalog deploys run from `web/` with Bun (`bun run deploy`,
-`pnpm plugins:deploy`). Catalog generation/verification is in [Catalogs](/catalog)
+Pet catalog deploys run from `web/` with Bun (`bun run deploy`) after explicit
+authorization. Current plugin publication is marketplace-owned, not a web deploy.
+Catalog generation/verification is in [Catalogs](/catalog)
 and the release gates are in [Testing and validation](/testing-and-validation)
 and [Release guide](/release).
 
 ## Cross-platform & Linux testing
+
+For the existing Windows ARM64 Fusion guest, see [Windows test VM](/windows-vm).
+It is not managed by the Ubuntu Vagrant environments. That guide records the
+verified CLI access status, credential distinction and isolated build state.
 
 Linux desktop bugs are usually specific to one compositor or window manager, so
 the repo defines one reproducible VMware Fusion VM per desktop environment under

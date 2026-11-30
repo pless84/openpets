@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { getAppStateSnapshot, type HudScaleValue, type PetScaleValue } from "./app-state.js";
-import { getCodexV2GazeSpritePosition, getCodexPetSpritePosition, type CodexPetSpriteLayout } from "./codex-pets-core.js";
-import { compactComposerGeometry, getEffectiveBubbleScale, getPetWindowPinnedLift, petWindowHitPadding } from "./pet-window-shape.js";
+import { getCodexPetSpritePosition, type CodexPetSpriteLayout } from "@open-pets/pet-format/sprite-layout";
+import { getCodexV2GazeSpritePosition } from "./codex-pets-core.js";
+import { compactComposerGeometry, getEffectiveBubbleScale, getPetWindowPinnedLift, petBottom, petWindowHitPadding } from "./pet-window-shape.js";
 import { defaultPetWindowSize } from "./display.js";
 import {
   calculateChatPanelBottom,
@@ -15,16 +16,15 @@ import {
   sessionOrbCardGap,
   sessionOrbGlowReach,
 } from "./default-pet-chat-geometry.js";
-import { defaultPetSprite } from "./reaction-animation-mapping.js";
+import { defaultPetSprite } from "@open-pets/pet-format/animation";
+import { mirrorDirectionalSpriteState, motionToSpriteState, type PetMotionState, type SpriteStateDefinition, type UniversalSpriteState } from "@open-pets/pet-format/animation";
 import { createPetWindowThemeCss } from "./pet-theme.js";
-import { mirrorDirectionalSpriteState, motionToSpriteState, type PetMotionState, type SpriteStateDefinition, type UniversalSpriteState } from "./reaction-animation-mapping.js";
 
 export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudScale: HudScaleValue, petDragRegion: "drag" | "no-drag"): string {
   const opacity = paused ? "0.62" : "1";
   const playState = paused ? "paused" : "running";
   const scaledWidth = Math.ceil(defaultPetSprite.frameWidth * scale);
   const scaledHeight = Math.ceil(defaultPetSprite.frameHeight * scale);
-  const petBottom = 22;
   const bubbleBottom = Math.ceil(petBottom + scaledHeight + 8);
   const compactComposerBottom = Math.ceil(petBottom + scaledHeight + compactComposerGeometry.bottomGap);
   const chatPanelBottom = calculateChatPanelBottom(scaledHeight, petBottom, defaultPetChatPanelLayout.gap);
@@ -44,7 +44,6 @@ export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudSca
   const checkInBadgeSizePx = Math.max(12, Math.round(petButtonSizePx * 0.58));
   const checkInBadgeFontPx = Math.max(8, Math.round(petButtonSizePx * 0.36));
   const emojiFontUrl = pathToFileURL(join(app.getAppPath(), "assets", "NotoColorEmoji.ttf")).toString();
-  const petShellFilter = process.platform === "win32" ? "none" : "drop-shadow(0 10px 12px rgba(15, 23, 42, 0.24)) drop-shadow(0 2px 3px rgba(15, 23, 42, 0.18))";
   const compactComposerBackdropFilter = process.platform === "win32" ? "none" : "blur(10px)";
   return `
     @font-face { font-family: "OpenPets Emoji"; src: url("${escapeCssUrl(emojiFontUrl)}") format("truetype"); font-display: block; }
@@ -145,7 +144,7 @@ export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudSca
       display: none !important;
     }
     .pet-hitbox { position: absolute; left: 50%; bottom: ${Math.max(0, petBottom - petWindowHitPadding)}px; z-index: 1; width: ${scaledWidth + petWindowHitPadding * 2}px; height: ${scaledHeight + petWindowHitPadding * 2}px; display: grid; place-items: center; transform: translateX(-50%); pointer-events: auto; -webkit-app-region: ${petDragRegion}; cursor: grab; }
-    .pet-shell { position: relative; width: ${scaledWidth}px; height: ${scaledHeight}px; display: block; opacity: var(--pet-opacity); filter: ${petShellFilter}; transition-property: opacity, filter; transition-duration: 180ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); pointer-events: auto; -webkit-app-region: ${petDragRegion}; cursor: grab; }
+    .pet-shell { position: relative; width: ${scaledWidth}px; height: ${scaledHeight}px; display: block; opacity: var(--pet-opacity); transition-property: opacity; transition-duration: 180ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); pointer-events: auto; -webkit-app-region: ${petDragRegion}; cursor: grab; }
     html[data-flip-x="true"] .pet-shell { transform: scaleX(-1); }
     /* Wayland native drag starts on the CSS drag region without consulting the
        preload, so the preload marks transparent-pixel hovers to lift it. */
@@ -1559,7 +1558,6 @@ function createSessionOverlayCss(scaledSpriteHeight: number): string {
   const orbRadius = calculateSessionOrbRadius(scaledSpriteHeight);
   // Card on top, orb below it around the pet's resting spot: the pet only
   // rises as far as the orb needs to keep its rim glow inside the window.
-  const petBottom = 22;
   const petRestCenterFromBottom = petBottom + scaledSpriteHeight / 2;
   const orbCenterFromBottom = Math.max(Math.round(petRestCenterFromBottom), sessionOrbGlowReach + orbRadius);
   const sessionPetLift = Math.max(0, Math.round(orbCenterFromBottom - petRestCenterFromBottom));

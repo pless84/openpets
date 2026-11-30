@@ -182,6 +182,11 @@ function deliver(notification: DesktopNotification | null): void {
     ignoredApps: parseIgnoredApps(preferences.notificationMirrorIgnoredApps),
   });
   if (!mirrored || !duplicates.shouldShow(mirrored.message, Date.now())) return;
-  const result = applyExternalPetSay(mirrored.message, mirrored.reaction);
-  debug("notifications", "notification mirrored", { shown: result.shown, reason: result.reason, urgency: notification.urgency });
+  try {
+    const result = applyExternalPetSay(mirrored.message, mirrored.reaction);
+    debug("notifications", "notification mirrored", { shown: result.shown, reason: result.reason, urgency: notification.urgency });
+  } catch (error) {
+    // Called from stream and timer callbacks, where a missing pet must not crash the app.
+    warn("notifications", "notification could not be mirrored", { error: error instanceof Error ? error.name : "unknown" });
+  }
 }

@@ -2,7 +2,7 @@
 
 ## Responsibility
 
-Container for deployable application packages selected by the pnpm workspace `apps/*` glob. Currently hosts the OpenPets desktop Electron application, which integrates shared packages, local IPC, pet windows, and desktop plugin support into the user-facing app.
+Contains the Electron desktop app. The pnpm workspace discovers applications through the `apps/*` glob.
 
 ## Design Patterns
 
@@ -24,5 +24,6 @@ Container for deployable application packages selected by the pnpm workspace `ap
 
 - **Workspace packages**: consumes `@open-pets/agent-events`, `@open-pets/claude`, `@open-pets/cli`, `@open-pets/cursor`, `@open-pets/mcp`, `@open-pets/opencode`, and IPC/client-facing shared APIs.
 - **Desktop submodules**: `apps/desktop/src/` provides lifecycle, state, tray/windows, setup integrations, pet installation, local IPC, and plugin runtime services.
+- **Shared pet contracts**: `@open-pets/pet-format` supplies host-neutral pet rules and separate Node package-validation policy.
 - **External services**: GitHub Releases API for update checks, `openpets.dev` for catalog data, and `zip.openpets.dev` for pet downloads.
 - **System surfaces**: Claude Code CLI, OpenCode CLI, OS tray/dock, renderer windows, and filesystem locations such as `userData`, `~/.codex`, and `~/.claude`.

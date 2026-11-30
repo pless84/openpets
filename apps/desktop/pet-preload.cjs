@@ -1,4 +1,5 @@
 const { ipcRenderer } = require("electron");
+const { dispatchTrustedLayerShellMenuClick } = require("./layer-shell-menu-click.cjs");
 const { escapeHtml, renderMarkdown } = require("./src/pet-chat-markdown.ts");
 const {
   assistantDisplayName,
@@ -12,6 +13,26 @@ const {
 const { installDefaultPetSession } = require("./pet-session/session-overlay-view.cjs");
 const { createPetContentStageController } = require("./src/pet-content-stage.cjs");
 const { createPetAlphaHitTester, decodeSpriteSheetPixels } = require("./src/pet-alpha-hit-test.ts");
+const { createPetMotionPlayer } = require("./src/pet-motion-player.cjs");
+const { createPetBodyCoordinator } = require("./src/pet-body-coordinator.cjs");
+const { getMotionOutfitBindings } = require("@open-pets/pet-format/motion");
+const petContentStage = createPetContentStageController(document, {
+  onCommit: (payload) => ipcRenderer.send("openpets:pet-content-committed", payload),
+  onError: (error) => console.warn("[openpets:pet-content] update failed", String(error)),
+});
+const motionPlayer = createPetMotionPlayer({
+  document,
+  loadBytes: (url) => ipcRenderer.invoke("openpets:pet-sprite-bytes", url),
+  createDecoder: (options) => new ImageDecoder(options),
+  now: () => performance.now(),
+  setTimeout,
+  clearTimeout,
+  onError: (fields) => console.warn("[openpets:motion] playback failed", JSON.stringify(fields)),
+  onWillPresent: (snapshotId) => petContentStage.prepareMotionPresentation(snapshotId),
+  onPresented: (snapshotId) => petContentStage.motionPresented(snapshotId),
+});
+let spriteOverrideElement = null;
+let interactionActivityGeneration = null;
 const { createNativePetActivityPlayer } = require("./src/pet-activity-player.cjs");
 const nativeActivityPlayer = createNativePetActivityPlayer({
   document,
@@ -19,12 +40,111 @@ const nativeActivityPlayer = createNativePetActivityPlayer({
   setTimeout,
   clearTimeout,
   now: () => performance.now(),
-  onComplete: (payload) => ipcRenderer.send("openpets:pet-activity-complete", payload),
 });
-ipcRenderer.on("openpets:pet-activity", (_event, payload) => nativeActivityPlayer.play(payload));
+const bodyCoordinator = createPetBodyCoordinator({
+  player: motionPlayer,
+  getBindings: getMotionOutfitBindings,
+  now: () => performance.now(),
+  random: Math.random,
+  onResult: (result) => ipcRenderer.send("openpets:pet-body-result", result),
+  onActivityResult: (result) => {
+    if (result.outcome !== "started" && interactionActivityGeneration === result.generation) {
+      interactionActivityGeneration = null;
+    }
+    ipcRenderer.send("openpets:pet-activity-complete", result);
+  },
+  playExternalActivity: (command, onOutcome) => nativeActivityPlayer.play(command, onOutcome),
+  stopExternalActivity: (generation) => nativeActivityPlayer.cancel(generation),
+  onVisibility: ({ drag, plugin, activity, motion }) => {
+    if (spriteOverrideElement) spriteOverrideElement.style.visibility = drag ? "hidden" : "";
+    const base = document.querySelector(motion
+      ? ".pet-shell .sprite[data-motion-body]"
+      : ".pet-shell .sprite, .pet-shell .installed-card");
+    if (base) base.style.visibility = (plugin || activity === "classic") && !drag ? "hidden" : "";
+  },
+});
+const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+let bodyEpoch = null;
+bodyCoordinator.setReducedMotion(reducedMotionQuery.matches);
+
+function reportMotionPreference() {
+  if (bodyEpoch !== null) {
+    ipcRenderer.send("openpets:pet-motion-preference", { epoch: bodyEpoch, reducedMotion: reducedMotionQuery.matches });
+  }
+}
+
+function onMotionPreferenceChange() {
+  bodyCoordinator.setReducedMotion(reducedMotionQuery.matches);
+  reportMotionPreference();
+}
+
+reducedMotionQuery.addEventListener("change", onMotionPreferenceChange);
+
+function acceptBodySnapshot(snapshot) {
+  if (!bodyCoordinator.update(snapshot)) return;
+  if (snapshot.input.epoch !== bodyEpoch) {
+    bodyEpoch = snapshot.input.epoch;
+    reportMotionPreference();
+  }
+}
+
+ipcRenderer.on("openpets:pet-body-state", (_event, snapshot) => {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => acceptBodySnapshot(snapshot), { once: true });
+  } else {
+    acceptBodySnapshot(snapshot);
+  }
+});
+ipcRenderer.on("openpets:pet-fetch-measure", (_event, request) => {
+  if (typeof request?.token !== "string") return;
+  const body = document.querySelector(".sprite[data-motion-body]");
+  if (!body) return;
+  const rect = body.getBoundingClientRect();
+  ipcRenderer.send("openpets:pet-fetch-measured", {
+    token: request.token, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+    flipped: document.documentElement.dataset.flipX === "true",
+  });
+});
+function applyMotionSpeed() {
+  const speed = Number(document.documentElement.dataset.motionSpeed ?? 1);
+  motionPlayer.setSpeed(Number.isFinite(speed) && speed > 0 ? speed : 1);
+}
+const installMotionPlayer = () => {
+  applyMotionSpeed();
+  bodyCoordinator.setFlipped(document.documentElement.dataset.flipX === "true");
+  bodyCoordinator.setMotionState(document.documentElement.dataset.motionState);
+  bodyCoordinator.refresh();
+  ipcRenderer.send("openpets:pet-body-ready");
+};
+window.addEventListener("beforeunload", () => {
+  reducedMotionQuery.removeEventListener("change", onMotionPreferenceChange);
+  bodyCoordinator.dispose();
+  nativeActivityPlayer.dispose();
+  petContentStage.dispose();
+}, { once: true });
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", installMotionPlayer, { once: true });
+} else {
+  installMotionPlayer();
+}
+ipcRenderer.on("openpets:pet-activity", (_event, payload) => {
+  if (payload?.kind === "play" && Number.isSafeInteger(payload.generation)) {
+    if (interactionActivityGeneration === null || payload.generation > interactionActivityGeneration) {
+      interactionActivityGeneration = payload.generation;
+    }
+    bodyCoordinator.startActivity(payload);
+  } else if (payload?.kind === "cancel" && Number.isSafeInteger(payload.generation)) {
+    if (interactionActivityGeneration === payload.generation) interactionActivityGeneration = null;
+    bodyCoordinator.cancelActivity(payload.generation);
+  } else if (payload?.kind === "variation") {
+    bodyCoordinator.offerVariation();
+  }
+});
 for (const eventName of ["mousedown", "contextmenu"]) {
   document.addEventListener(eventName, () => {
-    nativeActivityPlayer.cancel();
+    if (interactionActivityGeneration !== null) {
+      bodyCoordinator.cancelActivity(interactionActivityGeneration);
+    }
     ipcRenderer.send("openpets:pet-activity-interaction");
   }, true);
 }
@@ -69,7 +189,6 @@ let closeDefaultPetCheckInPanel = () => {};
 let handleCheckInCarrierCollapsed = () => {};
 let currentDefaultPetCarrierState = "collapsed";
 let renderDefaultPetCheckIn = () => {};
-const petContentStage = createPetContentStageController(document);
 
 let latestVoiceSnapshot = {
   sessionId: 0,
@@ -141,6 +260,7 @@ ipcRenderer.on("openpets:pet-motion", (_event, state) => {
 
   const apply = () => {
     document.documentElement.dataset.motionState = state;
+    bodyCoordinator.setMotionState(state);
   };
 
   if (document.readyState === "loading") {
@@ -183,31 +303,35 @@ ipcRenderer.on("openpets:pet-gaze", (_event, payload) => {
 });
 
 ipcRenderer.on("openpets:pet-content-state", (_event, state) => {
-  if (!state || typeof state.bodyHtml !== "string" || state.bodyHtml.length > 64 * 1024 || !allowedReactionStates.has(state.reactionState)) {
+  if (!state || typeof state.bodyHtml !== "string" || state.bodyHtml.length > 64 * 1024 || typeof state.documentHtml !== "string" || state.documentHtml.length > 2 * 1024 * 1024 || !allowedReactionStates.has(state.reactionState)) {
     return;
   }
 
   const apply = () => {
-    if (typeof state.assetName === "string") {
-      document.documentElement.dataset.petAssetName = state.assetName;
-    }
-    if (typeof state.displayName === "string") {
-      document.documentElement.dataset.petDisplayName = state.displayName;
-      updateAssistantHeader(state.displayName, state.assetName);
-    }
-    document.documentElement.dataset.reactionState = state.reactionState;
-    petContentStage.replaceStage(state.bodyHtml);
-    if (spriteOverrideElement) {
-      const shell = document.querySelector(".pet-shell");
-      if (shell && !shell.contains(spriteOverrideElement)) {
-        const base = shell.querySelector(".sprite, .installed-card");
-        if (base) base.style.visibility = "hidden";
-        shell.appendChild(spriteOverrideElement);
+    petContentStage.replaceStage(state, () => {
+      if (typeof state.assetName === "string") {
+        document.documentElement.dataset.petAssetName = state.assetName;
       }
-    }
-    nativeActivityPlayer.refreshStage();
-    updateOnPetTalkButton(latestVoiceSnapshot);
-    updateDefaultPetCheckInButton();
+      if (typeof state.displayName === "string") {
+        document.documentElement.dataset.petDisplayName = state.displayName;
+        updateAssistantHeader(state.displayName, state.assetName);
+      }
+      document.documentElement.dataset.reactionState = state.reactionState;
+      if (spriteOverrideElement) {
+        const shell = document.querySelector(".pet-shell");
+        if (shell && !shell.contains(spriteOverrideElement)) {
+          const base = shell.querySelector(".sprite, .installed-card");
+          if (base) base.style.visibility = "hidden";
+          shell.appendChild(spriteOverrideElement);
+        }
+      }
+      nativeActivityPlayer.refreshStage();
+      applyMotionSpeed();
+      bodyCoordinator.setFlipped(document.documentElement.dataset.flipX === "true");
+      bodyCoordinator.refresh();
+      updateOnPetTalkButton(latestVoiceSnapshot);
+      updateDefaultPetCheckInButton();
+    });
   };
 
   if (document.readyState === "loading") {
@@ -266,7 +390,7 @@ const isOpaquePetSurfaceHit = (target, clientX, clientY) => {
   }
   let opaque;
   try {
-    opaque = getPetAlphaHitTester().isOpaqueAt(clientX, clientY);
+    opaque = bodyCoordinator.hitTest(clientX, clientY) ?? getPetAlphaHitTester().isOpaqueAt(clientX, clientY);
   } catch {
     // A hit-test failure must never make the pet ungrabbable.
     opaque = true;
@@ -2076,17 +2200,17 @@ const installDefaultPetManagerCheckIn = () => {
 
 // --- Plugin sprite/scale overrides ------------------------------------------
 
-let spriteOverrideElement = null;
 let spriteOverrideGeneration = 0;
 ipcRenderer.on("openpets:pet-sprite-override", (_event, override) => {
-  nativeActivityPlayer.cancel();
   const generation = ++spriteOverrideGeneration;
   const shell = document.querySelector(".pet-shell");
   if (!shell) return;
   const base = shell.querySelector(".sprite, .installed-card");
   if (spriteOverrideElement) { spriteOverrideElement.remove(); spriteOverrideElement = null; }
+  bodyCoordinator.setPlugin(false);
   if (!override || typeof override.fileUrl !== "string" || !override.fileUrl.startsWith("file://")) {
     if (base) base.style.visibility = "";
+    bodyCoordinator.setPlugin(false);
     return;
   }
   const probe = new Image();
@@ -2108,6 +2232,7 @@ ipcRenderer.on("openpets:pet-sprite-override", (_event, override) => {
     if (base) base.style.visibility = "hidden";
     shell.appendChild(el);
     spriteOverrideElement = el;
+    bodyCoordinator.setPlugin(true);
   };
   probe.src = override.fileUrl;
 });
@@ -2119,8 +2244,7 @@ ipcRenderer.on("openpets:pet-scale-override", (_event, scale) => {
 // --- Plugin audio (named WebAudio recipes + bundled data URLs) ---------------
 
 let audioContext = null;
-let activeAudioNodes = [];
-let activeAudioElements = [];
+const activeAudioRequests = new Map();
 
 const audioLog = (level, message, fields) => {
   try {
@@ -2147,56 +2271,92 @@ const namedSoundRecipes = {
   error: [{ freq: 311.13, type: "sine", start: 0, duration: 0.18 }, { freq: 233.08, type: "sine", start: 0.2, duration: 0.28 }],
 };
 
-ipcRenderer.on("openpets:play-audio", (_event, payload) => {
+const sendAudioEvent = (request, outcome) => {
+  try { ipcRenderer.send("openpets:pet-audio-event", { requestId: request.id, outcome }); } catch { /* renderer loss is handled by the main process */ }
+};
+
+const settleAudio = (request, outcome) => {
+  if (activeAudioRequests.get(request.id) !== request) return;
+  activeAudioRequests.delete(request.id);
+  for (const { oscillator, gain } of request.nodes) {
+    oscillator.onended = null;
+    if (outcome !== "ended") {
+      try { oscillator.stop(); } catch { /* oscillator already stopped */ }
+    }
+    oscillator.disconnect();
+    gain.disconnect();
+  }
+  if (request.element) {
+    request.element.removeEventListener("ended", request.onEnded);
+    request.element.removeEventListener("error", request.onError);
+    request.element.pause();
+    request.element.removeAttribute("src");
+    request.element.load();
+  }
+  sendAudioEvent(request, outcome);
+};
+
+ipcRenderer.on("openpets:play-audio", async (_event, payload) => {
+  if (!payload || typeof payload.requestId !== "string" || !payload.requestId) return;
+  const previous = activeAudioRequests.get(payload.requestId);
+  if (previous) settleAudio(previous, "stopped");
+  const request = { id: payload.requestId, nodes: [], element: null, onEnded: null, onError: null };
+  activeAudioRequests.set(request.id, request);
   try {
-    if (!payload) return;
-    const volume = Math.min(1, Math.max(0, Number(payload.volume) || 0.6));
-    audioLog("debug", "play requested", { kind: payload.kind, volume });
+    const volume = typeof payload.volume === "number" ? Math.min(1, Math.max(0, payload.volume)) : 0.6;
     if (payload.kind === "named") {
       const recipe = namedSoundRecipes[payload.name];
-      if (!recipe) { audioLog("warn", "named sound skipped", { name: payload.name, reason: "unknown-sound" }); return; }
+      if (!recipe) throw new Error("Unknown sound");
       const ctxAudio = getAudioContext();
-      if (ctxAudio.state === "suspended") void ctxAudio.resume().catch((error) => audioLog("warn", "audio context resume failed", { reason: error && error.message ? error.message : String(error) }));
+      if (ctxAudio.state === "suspended") await ctxAudio.resume();
+      if (activeAudioRequests.get(request.id) !== request) return;
       const now = ctxAudio.currentTime;
+      let remaining = recipe.length;
       for (const note of recipe) {
-        const osc = ctxAudio.createOscillator();
+        const oscillator = ctxAudio.createOscillator();
         const gain = ctxAudio.createGain();
-        osc.type = note.type;
-        osc.frequency.value = note.freq;
+        request.nodes.push({ oscillator, gain });
+        oscillator.type = note.type;
+        oscillator.frequency.value = note.freq;
         gain.gain.setValueAtTime(0, now + note.start);
         gain.gain.linearRampToValueAtTime(volume * 0.35, now + note.start + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.001, now + note.start + note.duration);
-        osc.connect(gain).connect(ctxAudio.destination);
-        osc.start(now + note.start);
-        osc.stop(now + note.start + note.duration + 0.05);
-        activeAudioNodes.push(osc);
+        oscillator.connect(gain).connect(ctxAudio.destination);
+        oscillator.onended = () => { if (--remaining === 0) settleAudio(request, "ended"); };
+        oscillator.start(now + note.start);
+        oscillator.stop(now + note.start + note.duration + 0.05);
       }
-      audioLog("debug", "named sound scheduled", { name: payload.name, notes: recipe.length, contextState: ctxAudio.state });
-      return;
-    }
-    if (payload.kind === "data" && typeof payload.dataUrl === "string" && payload.dataUrl.startsWith("data:audio/")) {
+      sendAudioEvent(request, "started");
+    } else if (payload.kind === "data" && typeof payload.dataUrl === "string" && payload.dataUrl.startsWith("data:audio/")) {
       const element = new Audio(payload.dataUrl);
+      request.element = element;
       element.volume = volume;
-      activeAudioElements.push(element);
-      element.addEventListener("ended", () => { activeAudioElements = activeAudioElements.filter((entry) => entry !== element); audioLog("debug", "data sound ended", { remaining: activeAudioElements.length }); });
-      element.addEventListener("error", () => audioLog("warn", "data sound element error", { code: element.error ? element.error.code : undefined, message: element.error ? element.error.message : undefined }));
-      void element.play().then(() => audioLog("debug", "data sound playback started", { volume })).catch((error) => {
-        activeAudioElements = activeAudioElements.filter((entry) => entry !== element);
-        audioLog("warn", "data sound playback failed", { reason: error && error.message ? error.message : String(error), name: error && error.name ? error.name : undefined });
-      });
+      request.onEnded = () => settleAudio(request, "ended");
+      request.onError = () => settleAudio(request, "error");
+      element.addEventListener("ended", request.onEnded);
+      element.addEventListener("error", request.onError);
+      await element.play();
+      if (activeAudioRequests.get(request.id) === request) sendAudioEvent(request, "started");
+      else element.pause();
     } else {
-      audioLog("warn", "play request ignored", { kind: payload.kind, reason: "invalid-payload" });
+      throw new Error("Invalid audio payload");
     }
-  } catch (error) { audioLog("warn", "play request threw", { reason: error && error.message ? error.message : String(error) }); }
+  } catch (error) {
+    audioLog("warn", "playback failed", { reason: error && error.message ? error.message : String(error) });
+    settleAudio(request, "error");
+  }
 });
 
-ipcRenderer.on("openpets:stop-audio", () => {
-  audioLog("debug", "stop requested", { nodes: activeAudioNodes.length, elements: activeAudioElements.length });
-  for (const node of activeAudioNodes) { try { node.stop(); } catch { /* already stopped */ } }
-  activeAudioNodes = [];
-  for (const element of activeAudioElements) { try { element.pause(); } catch { /* noop */ } }
-  activeAudioElements = [];
+ipcRenderer.on("openpets:stop-audio", (_event, payload) => {
+  if (typeof payload?.requestId !== "string") return;
+  const request = activeAudioRequests.get(payload.requestId);
+  if (request) settleAudio(request, "stopped");
 });
+
+window.addEventListener("beforeunload", () => {
+  for (const request of activeAudioRequests.values()) settleAudio(request, "stopped");
+  settleTts(activeTts, "stopped");
+}, { once: true });
 
 // --- Plugin TTS ---------------------------------------------------------------
 
@@ -2209,6 +2369,7 @@ const sendTtsCompletion = (request, outcome) => {
 
 const stopTtsMedia = (request) => {
   if (!request) return;
+  if (request.media.cleanup) request.media.cleanup();
   try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch { /* noop */ }
 };
 
@@ -2230,27 +2391,47 @@ const stopMatchingTts = (requestId, kind) => {
 
 ipcRenderer.on("openpets:tts-speak", (_event, payload) => {
   try {
-    if (!payload || typeof payload.text !== "string" || !window.speechSynthesis) return;
+    if (!payload || typeof payload.text !== "string") return;
+    if (payload.priority === "plugin" && activeTts) {
+      sendTtsCompletion({ requestId: payload.requestId }, "error");
+      return;
+    }
     settleTts(activeTts, "stopped");
     const request = { requestId: typeof payload.requestId === "string" ? payload.requestId : `renderer-tts-${++generatedTtsRequest}`, kind: "system", media: { chunks: splitSystemSpeech(payload.text), index: 0 } };
     activeTts = request;
+    if (!window.speechSynthesis) { settleTts(request, "error"); return; }
     const speakNext = () => {
       if (activeTts !== request) return;
       const text = request.media.chunks[request.media.index];
       if (typeof text !== "string") { settleTts(request, "ended"); return; }
       const utterance = new SpeechSynthesisUtterance(text);
+      const onStart = () => {
+        if (activeTts !== request || request.started) return;
+        request.started = true;
+        try { ipcRenderer.send("openpets:tts-speech-started", { requestId: request.requestId, kind: "system" }); } catch { /* renderer loss is handled by the main process */ }
+      };
       if (typeof payload.rate === "number" && payload.rate >= 0.5 && payload.rate <= 2) utterance.rate = payload.rate;
       if (typeof payload.voice === "string" && payload.voice) {
         const match = window.speechSynthesis.getVoices().find((voice) => voice.name === payload.voice || voice.lang === payload.voice);
         if (match) utterance.voice = match;
       }
-      utterance.addEventListener("end", () => {
+      const onEnd = () => {
         if (activeTts !== request) return;
+        request.media.cleanup();
         request.media.index += 1;
         if (request.media.index >= request.media.chunks.length) settleTts(request, "ended");
         else speakNext();
-      });
-      utterance.addEventListener("error", () => { settleTts(request, "error"); });
+      };
+      const onError = () => { settleTts(request, "error"); };
+      request.media.cleanup = () => {
+        utterance.removeEventListener("start", onStart);
+        utterance.removeEventListener("end", onEnd);
+        utterance.removeEventListener("error", onError);
+        request.media.cleanup = null;
+      };
+      utterance.addEventListener("start", onStart);
+      utterance.addEventListener("end", onEnd);
+      utterance.addEventListener("error", onError);
       try { window.speechSynthesis.speak(utterance); } catch { settleTts(request, "error"); }
     };
     speakNext();
@@ -2284,7 +2465,7 @@ const installLayerShellContextMenu = () => {
     overlay = null;
   };
 
-  const appendItems = (items, container, depth = 0) => {
+  const appendItems = (items, container, menuId, depth = 0) => {
     for (const item of items || []) {
       if (item.type === "separator") {
         const separator = document.createElement("div");
@@ -2301,7 +2482,7 @@ const installLayerShellContextMenu = () => {
         group.appendChild(summary);
         const children = document.createElement("div");
         children.className = "openpets-context-children";
-        appendItems(item.submenu, children, depth + 1);
+        appendItems(item.submenu, children, menuId, depth + 1);
         group.appendChild(children);
         container.appendChild(group);
         continue;
@@ -2311,12 +2492,11 @@ const installLayerShellContextMenu = () => {
       row.className = "openpets-context-item";
       row.textContent = item.label || "";
       row.style.paddingLeft = `${12 + depth * 12}px`;
-      row.disabled = typeof item.clickIndex !== "number";
+      row.disabled = item.enabled === false || typeof item.clickIndex !== "number";
       if (!row.disabled) row.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const index = item.clickIndex;
-        close();
-        ipcRenderer.send("openpets:pet-menu-select", index);
+        dispatchTrustedLayerShellMenuClick(event, menuId, item.clickIndex, close, (selection) => {
+          ipcRenderer.send("openpets:pet-menu-select", selection);
+        });
       });
       container.appendChild(row);
     }
@@ -2328,7 +2508,7 @@ const installLayerShellContextMenu = () => {
     root.className = "openpets-context-menu";
     root.addEventListener("mousedown", (event) => event.stopPropagation());
     root.addEventListener("contextmenu", (event) => event.preventDefault());
-    appendItems(menu?.items, root);
+    appendItems(menu?.items, root, menu?.menuId);
     document.body.appendChild(root);
 
     const width = 232;
@@ -2370,9 +2550,18 @@ const installMouseInterop = () => {
   if (usesNativePetDrag()) installLayerShellContextMenu();
 
   let dragStartPoint = null;
+  let previousDragX = null;
+  window.addEventListener("blur", () => bodyCoordinator.setDragDirection(null));
 
   document.addEventListener("mousemove", (event) => {
     updateInteractiveHit(event);
+    if (dragging && previousDragX !== null) {
+      const delta = event.screenX - previousDragX;
+      if (delta !== 0) {
+        bodyCoordinator.setDragDirection(delta < 0 ? "run-left" : "run-right");
+      }
+      previousDragX = event.screenX;
+    }
     if (dragging && !usesNativePetDrag()) ipcRenderer.send("openpets:pet-drag-move", { screenX: event.screenX, screenY: event.screenY });
   }, { passive: true });
 
@@ -2383,6 +2572,8 @@ const installMouseInterop = () => {
     if (event.button !== 0 || !interactive || !(target instanceof Element)) return;
     if (isInteractivePanelOrBubble(target)) return;
     if (!target.closest(".pet-hitbox, .pet-shell")) return;
+    previousDragX = event.screenX;
+    bodyCoordinator.setDragDirection("run-right");
     if (usesNativePetDrag()) {
       dragging = true;
       dragStartPoint = { screenX: event.screenX, screenY: event.screenY };
@@ -2399,6 +2590,8 @@ const installMouseInterop = () => {
   document.addEventListener("mouseup", (event) => {
     if (!dragging) return;
     dragging = false;
+    previousDragX = null;
+    bodyCoordinator.setDragDirection(null);
     if (dragStartPoint && Math.hypot(event.screenX - dragStartPoint.screenX, event.screenY - dragStartPoint.screenY) > 4) {
       suppressClickUntil = Date.now() + 300;
     }

@@ -5,13 +5,12 @@ import { Notification, shell, systemPreferences } from "electron";
 
 import { applyAgentPetReaction, applyAgentPetSay, applyAgentPetShowMedia, clearAgentPetLeaseState, repositionConfinedPet, showAgentPet } from "./agent-pet-controller.js";
 import { getAppStateSnapshot, recordOpenPetsActivity } from "./app-state.js";
-import { builtInPet } from "./built-in-pet.js";
+import { builtInPet, legacyBuiltInPetId } from "./built-in-pet.js";
 import { applyExternalPetReaction, applyExternalPetSay, applyExternalPetShowMedia, getDefaultPetPaused, isDefaultPetVisible } from "./default-pet-controller.js";
 import { LeaseManager } from "./lease-manager.js";
 import { debug, error as logError, info } from "./logger.js";
 import { cleanupUnixSocket, getDiscoveryFilePath, getIpcEndpointConfig, parseIpcEndpoint, protectUnixSocket, removeDiscoveryFile, writeDiscoveryFile, type IpcEndpoint, type IpcEndpointConfig, type OpenPetsDiscoveryFile } from "./local-ipc-paths.js";
 import { stat } from "node:fs/promises";
-import { errorResponse, IpcProtocolError, maxIpcMessageBytes } from "./local-ipc-protocol.js";
 import { installPet, installPetFromFolderWithResult, installPetFromZipFileWithResult } from "./pet-installation.js";
 import { clearConfinementState, setConfinementState } from "./confinement-manager.js";
 import { isConfinementSupported } from "./capabilities.js";
@@ -21,6 +20,7 @@ import { getEligiblePoolPetIds, resolvePoolAssignment } from "./pet-pool.js";
 import { t } from "./i18n/index.js";
 import { broadcastLanPetActivity } from "./lan-controller.js";
 import { createLocalIpcRequestHandler } from "./local-ipc-request-handler.js";
+import { handleLocalIpcSocket } from "./local-ipc-transport.js";
 import { createLocalIpcConfinementCoordinator, type LocalIpcConfinementCoordinator } from "./local-ipc-confinement.js";
 
 let ipcServer: net.Server | null = null;
@@ -219,29 +219,8 @@ function handleSocket(socket: net.Socket, token: string, endpointConfig: IpcEndp
     return;
   }
 
-  socket.setEncoding("utf8");
-  socket.setTimeout(3_000, () => socket.destroy());
-
-  let buffer = "";
-  let handled = false;
-
-  socket.on("data", (chunk) => {
-    if (handled) return;
-    buffer += chunk;
-
-    if (Buffer.byteLength(buffer, "utf8") > maxIpcMessageBytes) {
-      handled = true;
-      info("ipc", "request rejected", { reason: "too-large", bytes: Buffer.byteLength(buffer, "utf8") });
-      writeResponse(socket, errorResponse(null, new IpcProtocolError("invalid_request", "IPC request is too large.")));
-      return;
-    }
-
-    const newline = buffer.indexOf("\n");
-    if (newline === -1) return;
-
-    handled = true;
-    const raw = buffer.slice(0, newline);
-    void handleRawRequest(raw, token).then((response) => writeResponse(socket, response));
+  handleLocalIpcSocket(socket, token, handleRawRequest, (bytes) => {
+    info("ipc", "request rejected", { reason: "too-large", bytes });
   });
 
   socket.on("error", (error) => {
@@ -343,11 +322,6 @@ function handleLastExplicitLease(petId: string): void {
   }
 }
 
-function writeResponse(socket: net.Socket, response: unknown): void {
-  if (socket.destroyed || !socket.writable) return;
-  socket.end(`${JSON.stringify(response)}\n`);
-}
-
 function isBenignSocketCloseError(error: NodeJS.ErrnoException): boolean {
   return error.code === "EPIPE" || error.code === "ECONNRESET" || error.code === "ERR_STREAM_DESTROYED";
 }
@@ -367,7 +341,7 @@ function resolveLeaseTarget(requestedPetId: string | undefined): { readonly targ
 
   // Explicit request for the built-in or the current default: honour it directly
   // without consulting the pool (pre-pool semantics, "explicit always wins").
-  if (requestedPetId === builtInPet.id || requestedPetId === defaultPet.id) {
+  if (requestedPetId === builtInPet.id || requestedPetId === legacyBuiltInPetId || requestedPetId === defaultPet.id) {
     return { targetKind: "default", actualPetId: defaultPet.id };
   }
 

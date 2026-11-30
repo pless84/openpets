@@ -9,10 +9,12 @@ import {
 
 import {
   getAppStateSnapshot,
+  getCompanionSnapshot,
   getHudScaleForPetScale,
   isPetFlippedHorizontally,
   petScaleOptions,
   togglePetHorizontalFlip,
+  updateCompanion,
   updatePreferences,
   type PetScaleValue,
 } from "./app-state.js";
@@ -29,8 +31,12 @@ import type { PluginCommandForm } from "./plugin-sdk-bridge.js";
 import { escapeHtml } from "./pet-window-render.js";
 import { refreshPetWindowsForPetId } from "./pet-window-refresh.js";
 import { getPetWardrobeSnapshot, updatePetWardrobe } from "./pet-wardrobe.js";
-import { defaultOutfitId } from "./pet-wardrobe-core.js";
+import { defaultOutfitId } from "@open-pets/pet-format/wardrobe";
+import { getPetFetchMenuState, startPetFetch, endPetFetch } from "./pet-fetch.js";
 import { setWindowPosition } from "./window-position.js";
+import { getAppLauncherService } from "./app-launcher-runtime.js";
+import type { AppLauncherMenuEntry } from "./app-launcher-service.js";
+import { isCurrentLayerShellMenuSelection } from "./layer-shell-menu-selection.js";
 import { petThemeAttribute } from "./pet-theme.js";
 
 export function installPetContextMenu(
@@ -38,23 +44,27 @@ export function installPetContextMenu(
   action: {
     readonly label: string;
     readonly click: () => void;
-    readonly defaultPet?: boolean;
+    /** Persistent user-owned companion: gets the full consumer menu. */
+    readonly companion?: boolean;
     readonly petId?: string;
     readonly focusSessionWindow?: () => void;
   },
   shouldUseLayerShellBackend: () => boolean,
 ): void {
   const webContents = window.webContents;
-  let layerShellClicks: Array<() => void> = [];
+  let layerShellClicks: Array<{ readonly click: () => void; readonly enabled: boolean }> = [];
+  let layerShellMenuId = 0;
 
   const handleContextMenu = (event: Electron.Event, params: Electron.ContextMenuParams): void => {
     event.preventDefault();
     if (window.isDestroyed()) return;
+    const menuId = ++layerShellMenuId;
+    layerShellClicks = [];
     if (shouldUseLayerShellBackend()) {
       void buildPetContextMenuTemplate(action).then((template) => {
+        if (menuId !== layerShellMenuId || window.isDestroyed()) return;
         let nextClickIndex = 0;
-        layerShellClicks = [];
-        const flatten = (items: readonly Electron.MenuItemConstructorOptions[]): unknown[] => items.map((item) => {
+        const flatten = (items: readonly Electron.MenuItemConstructorOptions[], parentEnabled = true): unknown[] => items.map((item) => {
           if (item.type === "separator") {
             return { type: "separator" };
           }
@@ -62,27 +72,31 @@ export function installPetContextMenu(
           const label = item.type === "checkbox"
             ? `${item.checked ? "✓ " : "  "}${item.label ?? ""}`
             : item.label;
+          const enabled = parentEnabled && item.enabled !== false;
           const out: {
             label?: string;
             submenu?: unknown[];
             clickIndex?: number;
             type?: string;
             checked?: boolean;
+            enabled?: boolean;
           } = {
             label,
             ...(item.type ? { type: item.type } : {}),
             ...(item.checked !== undefined ? { checked: item.checked } : {}),
+            enabled,
           };
           if (item.submenu) {
-            out.submenu = flatten(item.submenu as readonly Electron.MenuItemConstructorOptions[]);
+            out.submenu = flatten(item.submenu as readonly Electron.MenuItemConstructorOptions[], enabled);
           }
           if (typeof item.click === "function") {
             out.clickIndex = nextClickIndex++;
-            layerShellClicks.push(item.click as unknown as () => void);
+            layerShellClicks.push({ click: item.click as unknown as () => void, enabled });
           }
           return out;
         });
         webContents.send("openpets:pet-menu-data", {
+          menuId,
           x: params.x,
           y: params.y,
           items: flatten(template),
@@ -106,14 +120,15 @@ export function installPetContextMenu(
       });
   };
 
-  const handleLayerShellSelect = (event: IpcMainEvent, index: unknown): void => {
+  const handleLayerShellSelect = (event: IpcMainEvent, selection: unknown): void => {
     if (event.sender !== webContents || !shouldUseLayerShellBackend()) {
       return;
     }
-    const click = layerShellClicks[Number(index)];
+    if (!isCurrentLayerShellMenuSelection(selection, layerShellMenuId)) return;
+    const click = layerShellClicks[selection.index];
     layerShellClicks = [];
-    if (click) {
-      click();
+    if (click?.enabled) {
+      click.click();
     }
   };
 
@@ -222,7 +237,8 @@ export async function buildPetContextMenuTemplate(
   action: {
     readonly label: string;
     readonly click: () => void;
-    readonly defaultPet?: boolean;
+    /** Persistent user-owned companion: gets the full consumer menu. */
+    readonly companion?: boolean;
     readonly petId?: string;
     readonly focusSessionWindow?: () => void;
   },
@@ -256,17 +272,14 @@ export async function buildPetContextMenuTemplate(
   const outfitMenuItem = await buildOutfitMenuItem(currentPetId);
   const appearanceItems = outfitMenuItem ? [outfitMenuItem, sizeMenuItem, flipMenuItem] : [sizeMenuItem, flipMenuItem];
 
-  if (!action.defaultPet) {
-    const template: Electron.MenuItemConstructorOptions[] = [];
-    if (action.focusSessionWindow) {
-      const a11yReady = isFocusActionAvailable();
-      const focusLabel = a11yReady
-        ? t("pet.menu.focusSessionWindow")
-        : t("pet.menu.focusSessionWindowNoA11y");
-      template.push(
-        { label: focusLabel, click: action.focusSessionWindow },
-        { type: "separator" },
-      );
+  const fetchMenuItems = buildFetchMenuItems(currentPetId);
+
+  const sessionItems = buildFocusSessionMenuItems(action.focusSessionWindow);
+
+  if (!action.companion) {
+    const template: Electron.MenuItemConstructorOptions[] = [...sessionItems];
+    if (fetchMenuItems.length > 0) {
+      template.push(...fetchMenuItems, { type: "separator" });
     }
     template.push(
       ...appearanceItems,
@@ -276,6 +289,109 @@ export async function buildPetContextMenuTemplate(
     return template;
   }
 
+  const companion = getCompanionSnapshot().companions.find((record) => record.petId === currentPetId) ?? null;
+  const pluginItems = await buildPluginMenuItems();
+  const appLauncher = await buildAppLauncherMenuItem();
+  const template: Electron.MenuItemConstructorOptions[] = [...sessionItems, appLauncher, ...pluginItems];
+  const playItems: Electron.MenuItemConstructorOptions[] = [...fetchMenuItems];
+  if (companion) {
+    playItems.push(buildWanderMenuItem(companion.id, companion.roamingEnabled));
+  }
+  if (playItems.length > 0) {
+    template.push(...playItems, { type: "separator" });
+  }
+  template.push(
+    ...appearanceItems,
+    { type: "separator" },
+    {
+      label: t("tray.plugins"),
+      click: () => {
+        openControlCenterRoute("plugins");
+      },
+    },
+    {
+      label: t("pet.menu.openControlCenter"),
+      click: () => {
+        openControlCenterRoute("pets");
+      },
+    },
+    { type: "separator" },
+    {
+      label: companion ? t("pet.menu.hideNamed", { name: companion.displayName }) : action.label,
+      click: action.click,
+    },
+  );
+  return template;
+}
+
+/** Coding-session focus shortcut, shown only while an integration borrows this pet. */
+function buildFocusSessionMenuItems(focusSessionWindow: (() => void) | undefined): Electron.MenuItemConstructorOptions[] {
+  if (!focusSessionWindow) return [];
+  const label = isFocusActionAvailable()
+    ? t("pet.menu.focusSessionWindow")
+    : t("pet.menu.focusSessionWindowNoA11y");
+  return [{ label, click: focusSessionWindow }, { type: "separator" }];
+}
+
+/** Fetch is only offered when the committed appearance supports it (or a game is running). */
+function buildFetchMenuItems(petId: string): Electron.MenuItemConstructorOptions[] {
+  const fetchState = getPetFetchMenuState(petId);
+  if (!fetchState.supported && !fetchState.active) return [];
+  if (fetchState.active) {
+    return [{
+      label: t("pet.menu.endFetchBall"),
+      click: () => {
+        endPetFetch(petId);
+      },
+    }];
+  }
+  const blocked = fetchState.blockedReason === "fullscreen";
+  return [{
+    label: blocked ? t("pet.menu.fetchPausedFullscreen") : t("pet.menu.fetchBall"),
+    enabled: !blocked,
+    click: () => {
+      void startPetFetch(petId).catch((error) => {
+        logError("pet.window", "start fetch ball failed", error instanceof Error ? error : { error });
+      });
+    },
+  }];
+}
+
+function buildWanderMenuItem(companionId: string, roamingEnabled: boolean): Electron.MenuItemConstructorOptions {
+  return {
+    label: t("pet.menu.wander"),
+    type: "checkbox",
+    checked: roamingEnabled,
+    click: () => {
+      try {
+        updateCompanion(companionId, { roamingEnabled: !roamingEnabled });
+        info("pet.window", "wander toggled from context menu", { companionId, roamingEnabled: !roamingEnabled });
+      } catch (error) {
+        logError("pet.window", "wander toggle failed", error instanceof Error ? error : { error });
+        return;
+      }
+      import("./windows.js")
+        .then(({ broadcastDashboardRefresh }) => broadcastDashboardRefresh())
+        .catch((error: unknown) => {
+          logError("pet.window", "refresh after wander toggle failed", error instanceof Error ? error : { error });
+        });
+    },
+  };
+}
+
+function openControlCenterRoute(route: "pets" | "plugins" | "settings"): void {
+  import("./windows.js")
+    .then(({ openControlCenterWindow }) => openControlCenterWindow(route))
+    .catch((error) => {
+      logError("pet.window", "open control center failed", error);
+    });
+}
+
+/**
+ * Global plugin actions. Plugins are installed once and present through their
+ * assigned (or primary) pet, so every companion's menu offers the same set.
+ */
+async function buildPluginMenuItems(): Promise<Electron.MenuItemConstructorOptions[]> {
   const commands = await getDefaultPetPluginCommands();
   // Root-level plugin actions stay grouped per plugin, so live controls from
   // two plugins (e.g. a timer and a focus session) never interleave.
@@ -325,44 +441,58 @@ export async function buildPetContextMenuTemplate(
     });
     plugins.set(item.pluginId, group);
   }
-  const template: Electron.MenuItemConstructorOptions[] = [];
-  const openControlCenter = (route: "dashboard" | "plugins"): void => {
-    import("./windows.js")
-      .then(({ openControlCenterWindow }) => openControlCenterWindow(route))
-      .catch((error) => {
-        logError("pet.window", "open control center failed", error);
-      });
-  };
+  // Each item group ends with its own separator.
+  const items: Electron.MenuItemConstructorOptions[] = [];
   for (const pluginTopLevel of topLevel.values()) {
-    template.push(...pluginTopLevel, { type: "separator" });
+    items.push(...pluginTopLevel, { type: "separator" });
   }
   if (plugins.size > 0) {
-    template.push(
-      ...[...plugins.values()].map((plugin) => ({
-        label: plugin.name,
-        submenu: plugin.commands,
-      })),
-      { type: "separator" },
-    );
+    for (const plugin of plugins.values()) {
+      items.push({ label: plugin.name, submenu: plugin.commands });
+    }
+    items.push({ type: "separator" });
   }
-  template.push(
-    {
-      label: t("tray.plugins"),
+  return items;
+}
+
+async function buildAppLauncherMenuItem(): Promise<Electron.MenuItemConstructorOptions> {
+  let launchers: readonly AppLauncherMenuEntry[] = [];
+  try {
+    launchers = await getAppLauncherService().listForMenu();
+  } catch {
+    logError("pet.window", "app launcher settings could not be loaded");
+  }
+
+  const entries: Electron.MenuItemConstructorOptions[] = launchers.length > 0
+    ? launchers.map((launcher) => ({
+      label: launcher.available
+        ? escapeAppLauncherMenuLabel(launcher.name)
+        : `${escapeAppLauncherMenuLabel(launcher.name)} — ${t("pet.menu.appLauncherUnavailable")}`,
+      enabled: launcher.available,
       click: () => {
-        openControlCenter("plugins");
+        void getAppLauncherService().launch(launcher.id, launcher.targetRevision).catch(() => {
+          logError("pet.window", "selected app launcher could not start", { launcherId: launcher.id });
+        });
       },
-    },
-    {
-      label: t("pet.menu.openControlCenter"),
-      click: () => {
-        openControlCenter("dashboard");
-      },
-    },
-    ...appearanceItems,
+    }))
+    : [{ label: t("pet.menu.appLauncherEmpty"), enabled: false }];
+
+  entries.push(
     { type: "separator" },
-    { label: action.label, click: action.click },
+    {
+      label: t("pet.menu.appLauncherManage"),
+      click: () => openControlCenterRoute("settings"),
+    },
   );
-  return template;
+
+  return {
+    label: t("pet.menu.appLauncher"),
+    submenu: entries,
+  };
+}
+
+function escapeAppLauncherMenuLabel(name: string): string {
+  return process.platform === "win32" ? name.replace(/&/g, "&&") : name;
 }
 
 async function openPluginCommandForm(

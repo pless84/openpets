@@ -15,14 +15,17 @@ const channels = [
   "openpets:get-codex-pets",
   "openpets:set-default-pet",
   "openpets:set-pet-pool-order",
-  "openpets:set-pet-pinned",
   "openpets:get-pet-wardrobe",
+  "openpets:get-pet-animations",
+  "openpets:get-pet-animation-clip",
   "openpets:update-pet-wardrobe",
+  "openpets:retry-pet-outfit",
   "openpets:install-pet-wardrobe",
   "openpets:install-pet",
   "openpets:install-local-pet",
   "openpets:open-gallery",
   "openpets:open-studio",
+  "openpets:open-marketplace-page",
   "openpets:import-codex-pet",
   "openpets:remove-pet",
   "openpets:reset-default-pet-position",
@@ -95,15 +98,16 @@ function createHarness() {
     },
     getAppStateSnapshot: () => { record("getAppStateSnapshot"); return state as never; },
     getSettingsStateSnapshot: () => { record("getSettingsStateSnapshot"); return settings; },
-    readInstalledPetSpriteLayout: async (petId, source) => {
-      record("readInstalledPetSpriteLayout", petId, source);
+    readInstalledPetPresentation: async (petId, source) => {
+      record("readInstalledPetPresentation", petId, source);
       layoutPaths.push(`${petId}:${source}`);
       activeLayouts += 1;
       maxActiveLayouts = Math.max(maxActiveLayouts, activeLayouts);
       await Promise.resolve();
       activeLayouts -= 1;
       if (petId === "broken-layout") throw new Error("missing layout");
-      return { petId, source } as never;
+      if (petId === "motion") return { format: "motion", previewFormat: "image", previewWidth: 16, previewHeight: 16, capabilities: { outfits: false, activities: false, gaze: false } };
+      return { format: "classic", previewFormat: "atlas", spriteLayout: { petId, source } as never, capabilities: { outfits: false, activities: false, gaze: false } };
     },
     getCatalogUiState: async () => { record("getCatalogUiState"); return { catalog: true }; },
     getCatalogPageUiState: async (page) => { record("getCatalogPageUiState", page); return { page }; },
@@ -115,10 +119,12 @@ function createHarness() {
     broadcastDashboardRefresh: () => record("broadcastDashboardRefresh"),
     normalizePetPoolOrder: (ids) => { record("normalizePetPoolOrder", ids); return undefined; },
     setPetPoolOrder: (ids) => record("setPetPoolOrder", ids),
-    setPetPinned: (petId, pinned) => record("setPetPinned", petId, pinned),
     syncPinnedPets: () => record("syncPinnedPets"),
     getPetWardrobeSnapshot: async (petId) => { record("getPetWardrobeSnapshot", petId); return null; },
+    getPetAnimations: async (petId, outfitId) => { record("getPetAnimations", petId, outfitId); return null; },
+    getPetAnimationClip: async () => new Uint8Array(),
     updatePetWardrobe: async (petId, patch) => { record("updatePetWardrobe", petId, patch); return null; },
+    retryPetOutfit: async (petId, outfitId) => { record("retryPetOutfit", petId, outfitId); return null; },
     installPetWardrobe: (petId) => mutate("installPetWardrobe", petId),
     refreshPetWindowsForPetId: (petId, reason) => record("refreshPetWindowsForPetId", petId, reason),
     installPet: (petId) => mutate("installPet", petId),
@@ -174,16 +180,29 @@ assert.deepEqual([...createHarness().handlers.keys()], channels);
   for (const channel of channels) {
     const args = channel === "openpets:set-pet-pool-order"
       ? [[]]
-      : channel === "openpets:set-pet-pinned"
-        ? [{ petId: "pet", pinned: true }]
-        : channel === "openpets:update-pet-wardrobe"
-          ? [{ petId: "pet", patch: { outfit: "auto" } }]
-          : channel.includes("pet") && !channel.includes("pets-state") && !channel.includes("pool")
-            ? ["pet"]
-            : [];
+      : channel === "openpets:update-pet-wardrobe"
+        ? [{ petId: "pet", patch: { outfit: "auto" } }]
+        : channel.includes("pet") && !channel.includes("pets-state") && !channel.includes("pool")
+          ? ["pet"]
+          : [];
     await assert.rejects(async () => getHandler(harness, channel)(event, ...args), /unauthorized/);
   }
   assert.deepEqual(harness.calls, [], "authorization is first for every channel");
+}
+
+{
+  const harness = createHarness();
+  harness.state.pets.installed.push({ id: "motion", builtIn: false, displayName: "Motion" });
+  const snapshot = await getHandler(harness, "openpets:get-pets-state")(event) as {
+    readonly pets: { readonly installed: readonly { readonly id: string; readonly format?: string; readonly spriteLayout?: unknown; readonly capabilities?: unknown }[] };
+  };
+  const motion = snapshot.pets.installed.find((pet) => pet.id === "motion");
+  assert.equal(motion?.format, "motion");
+  assert.equal(motion?.spriteLayout, undefined);
+  assert.deepEqual(motion?.capabilities, { outfits: false, activities: false, gaze: false });
+  await getHandler(harness, "openpets:retry-pet-outfit")(event, { petId: "motion", outfitId: "coat" });
+  assert.deepEqual(harness.calls.find(({ method }) => method === "retryPetOutfit")?.args, ["motion", "coat"]);
+  await assert.rejects(async () => getHandler(harness, "openpets:retry-pet-outfit")(event, { petId: "motion" }));
 }
 
 {
@@ -197,7 +216,7 @@ assert.deepEqual([...createHarness().handlers.keys()], channels);
   const snapshot = await getHandler(harness, "openpets:get-pets-state")(event) as { readonly pets: { readonly installed: readonly { readonly id: string; readonly spriteLayout?: unknown }[] } };
   assert.equal(harness.calls.filter(({ method }) => method === "getAppStateSnapshot").length, 1);
   assert.equal(harness.getMaxActiveLayouts() > 1, true, "installed pet layout enrichment runs in parallel");
-  assert.deepEqual(harness.layoutPaths, ["personal:personal", "team:team", "broken-layout:personal"]);
+  assert.deepEqual(harness.layoutPaths, ["builtin:personal", "personal:personal", "team:team", "broken-layout:personal"]);
   assert.equal(snapshot.pets.installed.find((pet) => pet.id === "broken-layout")?.spriteLayout, undefined);
   assert.ok(snapshot.pets.installed.find((pet) => pet.id === "builtin")?.spriteLayout);
 }
@@ -298,24 +317,6 @@ assert.deepEqual([...createHarness().handlers.keys()], channels);
   assert.deepEqual(await getHandler(harness, "openpets:reset-default-pet-position")(event), harness.state);
   await getHandler(harness, "openpets:open-gallery")(event);
   assert.deepEqual(harness.calls.at(-1), { method: "openExternal", args: ["https://openpets.dev/gallery"] });
-}
-
-{
-  const harness = createHarness();
-  assert.deepEqual(await getHandler(harness, "openpets:set-pet-pinned")(event, { petId: "personal", pinned: true }), harness.settings);
-  assert.deepEqual(harness.calls.find(({ method }) => method === "setPetPinned")?.args, ["personal", true]);
-  assert.deepEqual(harness.calls.slice(-2).map(({ method }) => method), ["syncPinnedPets", "getSettingsStateSnapshot"]);
-  await getHandler(harness, "openpets:set-pet-pinned")(event, { petId: "personal", pinned: false });
-  assert.deepEqual(harness.calls.filter(({ method }) => method === "setPetPinned").at(-1)?.args, ["personal", false]);
-  await assert.rejects(async () => getHandler(harness, "openpets:set-pet-pinned")(event, null), /Invalid pin request/);
-  await assert.rejects(async () => getHandler(harness, "openpets:set-pet-pinned")(event, { petId: 5, pinned: true }), /Invalid pin request/);
-  await assert.rejects(async () => getHandler(harness, "openpets:set-pet-pinned")(event, { petId: "", pinned: true }), /Invalid pin request/);
-  await assert.rejects(async () => getHandler(harness, "openpets:set-pet-pinned")(event, { petId: "personal", pinned: "yes" }), /Invalid pin request/);
-  assert.equal(
-    harness.calls.filter(({ method }) => method === "setPetPinned").length,
-    2,
-    "invalid payloads never reach the state writer",
-  );
 }
 
 console.log("control-center pet management IPC handlers passed.");

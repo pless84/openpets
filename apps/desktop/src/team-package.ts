@@ -4,12 +4,14 @@ import { dirname, join, posix } from "node:path";
 import yauzl from "yauzl";
 import type { Entry, ZipFile } from "yauzl";
 
-import { validateCodexPetMetadata, validateCodexPetSpritesheet } from "./codex-pets-core.js";
+import { validateCodexPetMetadata } from "@open-pets/pet-format/metadata";
+import { validateCodexPetSpritesheet } from "./pet-atlas-validation.js";
 import { assertPetPackageFiles } from "install-pet/spritesheet";
-import { readCatalogPluginManifestFromZip } from "./plugin-package.js";
+import { readPluginManifestFromZip } from "./plugin-package.js";
 import { validatePluginConfigReplacement } from "./plugin-config.js";
 import {
   validatePluginManifest,
+  pluginCompatibilityReason,
   type OpenPetsPluginManifest,
 } from "./plugin-manifest.js";
 import type { TeamPackItem } from "./team-protocol.js";
@@ -39,6 +41,7 @@ export async function stageTeamArtifact(
   userDataPath: string,
   item: TeamPackItem,
   bytes: Buffer,
+  currentAppVersion: string,
 ): Promise<StagedTeamArtifact> {
   if (
     bytes.byteLength !== item.size
@@ -69,10 +72,9 @@ export async function stageTeamArtifact(
       || result.manifest.version !== item.version
       || result.manifest.runtime !== "javascript"
     ) throw new Error("Team plugin manifest does not match the Team Pack.");
-    const checked = await readCatalogPluginManifestFromZip({
-      catalogEntry: {} as never,
-      zip: bytes,
-    });
+    const checked = await readPluginManifestFromZip({ zip: bytes });
+    const incompatible = pluginCompatibilityReason(checked.manifest, currentAppVersion);
+    if (incompatible) throw new Error(incompatible);
     if (!validatePluginConfigReplacement(checked.manifest, item.config ?? {}).ok) {
       throw new Error("Team plugin configuration does not match its manifest.");
     }

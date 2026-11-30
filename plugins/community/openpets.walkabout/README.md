@@ -1,6 +1,8 @@
 # openpets.walkabout
 
-An OpenPets plugin that makes your pet roam the screen.
+An SDK4 plugin for OpenPets v5 that moves selected companions independently.
+Each companion has its own runner addressed by companion identity, not by
+primary/pinned role. Fresh profiles stay placed until you opt a companion in.
 
 ## Modes
 
@@ -20,6 +22,11 @@ An OpenPets plugin that makes your pet roam the screen.
 | Pause when agent is busy | on / off | on |
 
 > **Gravity** is now a global OpenPets Settings preference and applies to all pets — it is no longer a per-plugin toggle.
+
+Use the companion movement command to opt individual companions in or out.
+The preference survives restarts and primary changes. Existing explicit movement
+preferences are imported once when present. Hiding a companion stops its runner;
+movement cleanup does not cancel a newer movement owned by someone else.
 
 ## Dev setup
 

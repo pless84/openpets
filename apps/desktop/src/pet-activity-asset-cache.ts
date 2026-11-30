@@ -1,8 +1,8 @@
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { PetActivity } from "./pet-activities-core.js";
-import { readPetActivitySpritesheet } from "./pet-file-safety.js";
+import type { PetActivity, PetActivityAnimation } from "@open-pets/pet-format/activities";
+import { readPetActivitySpritesheet } from "./pet-atlas-validation.js";
 
 interface AssetValidation {
   readonly version: string;
@@ -20,6 +20,17 @@ export class PetActivityAssetCache {
   private readonly pets = new Map<string, PetValidation>();
 
   constructor(private readonly readSpritesheet = readPetActivitySpritesheet) {}
+
+  async readPinned(directory: string, activity: PetActivity, packageVersion: string, assetVersion: string): Promise<Buffer> {
+    if (await readPackageVersion(directory) !== packageVersion || await readAssetVersion(directory, activity) !== assetVersion) {
+      throw new Error("Committed activity artwork changed.");
+    }
+    const bytes = await this.readSpritesheet(directory, activity);
+    if (await readPackageVersion(directory) !== packageVersion || await readAssetVersion(directory, activity) !== assetVersion) {
+      throw new Error("Committed activity artwork changed during reading.");
+    }
+    return bytes;
+  }
 
   retainPets(installedIds: readonly string[]): void {
     const installed = new Set(installedIds);
@@ -42,7 +53,7 @@ export class PetActivityAssetCache {
       return new Set();
     }
     const declaration = activities.map((activity) => {
-      return `${activity.id}:${activity.spritesheetPath}:${activity.frameCount}`;
+      return `${activity.id}:${activity.outfitId}:${activity.spritesheetPath}:${activity.frameCount}`;
     }).join("/");
     let pet = this.pets.get(petId);
     if (!pet || pet.directory !== directory || pet.declaration !== declaration) {
@@ -60,16 +71,17 @@ export class PetActivityAssetCache {
   }
 
   private async isAvailable(pet: PetValidation, activity: PetActivity): Promise<boolean> {
+    const key = `${activity.id}:${activity.outfitId}`;
     let version: string;
     try {
       version = await readAssetVersion(pet.directory, activity);
     } catch {
       // A missing/unsafe path is checked again next snapshot, not negatively
       // cached forever. A repaired file can become available without reinstall.
-      pet.activities.delete(activity.id);
+      pet.activities.delete(key);
       return false;
     }
-    const previous = pet.activities.get(activity.id);
+    const previous = pet.activities.get(key);
     if (previous?.version === version) return previous.available;
 
     const available = this.readSpritesheet(pet.directory, activity).then(async () => {
@@ -78,12 +90,21 @@ export class PetActivityAssetCache {
     }).catch(() => false);
     // Store the pending result too, so simultaneous polls share one decode.
     // Invalidation detaches this map; completion never repopulates it.
-    pet.activities.set(activity.id, { version, available });
+    pet.activities.set(key, { version, available });
     return available;
   }
 }
 
-async function readAssetVersion(directory: string, activity: PetActivity): Promise<string> {
+export async function readPackageVersion(directory: string): Promise<string> {
+  const [root, metadata] = await Promise.all([
+    lstat(directory, { bigint: true }),
+    lstat(join(directory, "pet.json"), { bigint: true }),
+  ]);
+  if (!root.isDirectory() || !metadata.isFile()) throw new Error("Pet package is unavailable.");
+  return [root, metadata].map((stats) => [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":")).join("/");
+}
+
+export async function readAssetVersion(directory: string, activity: PetActivityAnimation): Promise<string> {
   const [packageStats, directoryStats, fileStats] = await Promise.all([
     lstat(directory, { bigint: true }),
     lstat(join(directory, "activities"), { bigint: true }),

@@ -20,5 +20,11 @@
   "config.pauseWhenBusy.label": "Pause when agent is busy",
   "config.pauseWhenBusy.description": "Stop moving while your coding agent is actively working.",
   "status.active": "Walking ({mode})",
-  "status.paused": "Walkabout paused"
+  "status.paused": "Walkabout paused",
+  "command.toggle.title": "Toggle companion movement",
+  "command.toggle.description": "Choose a companion to start or pause Walkabout.",
+  "command.toggle.field": "Companion",
+  "command.toggle.submit": "Toggle movement",
+  "command.pet.moving": "Moving — {name}",
+  "command.pet.paused": "Paused — {name}"
 }

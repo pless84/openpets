@@ -1,26 +1,21 @@
-import { createWriteStream } from "node:fs";
-import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { Transform } from "node:stream";
+import { lstat, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 
-import yauzl from "yauzl";
-import type { Entry, ZipFile } from "yauzl";
 import { assertPetPackageFiles } from "install-pet/spritesheet";
-
 import { getAppStateSnapshot, installPetState, removePetState, setDefaultPet, upsertPetState, type OpenPetsStateV1 } from "./app-state.js";
 import { getCatalogPet } from "./catalog.js";
-import { maxCodexPetJsonBytes, maxCodexSpritesheetBytes, validateCodexPetMetadata, type CodexPetMetadata } from "./codex-pets-core.js";
+import { maxCodexPetJsonBytes } from "@open-pets/pet-format/metadata";
+import { validatePetPackageMetadata } from "@open-pets/pet-format/package";
+import type { PetPackage } from "@open-pets/pet-format/package-types";
 import { builtInPet } from "./built-in-pet.js";
-import { readBoundedRegularFile, validatePetAtlases } from "./pet-file-safety.js";
+import { defaultPetZipLimits, detectPetZipFormat, extractPetZip as extractPetArchive } from "@open-pets/pet-format/node/archive";
+import { readBoundedRegularFile } from "@open-pets/pet-format/node/files";
+import { assertOutputPathInside, hasSupportedZipMagic } from "@open-pets/pet-format/node/paths";
+import { validateDesktopPetPackageAssets } from "./pet-atlas-validation.js";
 import { assertInsideRoot, assertSafePetId, getPetsRoot } from "./pet-paths.js";
 import { assertNoUnresolvedPetInstallTransaction, createPetInstallCandidate, createPetInstallStagingCandidate, getCanonicalInstalledPetDir, runPetInstallTransaction, withPetInstallLock } from "./pet-install-transaction.js";
-import { assertOutputPathInside, hasSupportedZipMagic, ZipEntryPathTracker } from "./zip-safety.js";
 
-const maxZipDownloadBytes = 50 * 1024 * 1024;
-const maxExtractedTotalBytes = 200 * 1024 * 1024;
-const maxFiles = 500;
-const maxIndividualFileBytes = 100 * 1024 * 1024;
+const { maxZipDownloadBytes } = defaultPetZipLimits;
 const downloadTimeoutMs = 30_000;
 
 let installationChangeHandler: ((petId: string, removed: boolean) => void) | null = null;
@@ -57,13 +52,13 @@ export async function installPet(petId: string): Promise<OpenPetsStateV1> {
     // The lock intentionally covers catalog lookup and download: an install
     // must not recreate a removed or duplicate ID after its preflight check.
     const catalogPet = await getCatalogPet(petId);
-    // Apps with wardrobe support take the full package; `zip` is the outfit-free base for older apps.
+    // The historical wardrobeZip field carries the full package, including activity-only extras.
     const zipUrl = catalogPet.wardrobeZip ?? catalogPet.zip;
     const zip = await downloadPetZip(zipUrl);
     const candidate = await createPetInstallCandidate(petsRoot, petId);
     try {
       await extractPetZip(zip, candidate);
-      const metadata = await validateExtractedPet(candidate);
+      const { metadata } = await validateExtractedPet(candidate);
       if (metadata.id !== petId || metadata.id !== catalogPet.id) {
         throw new Error("Catalog pet package id does not match the requested pet.");
       }
@@ -73,7 +68,7 @@ export async function installPet(petId: string): Promise<OpenPetsStateV1> {
         candidateDir: candidate,
         lockAlreadyHeld: true,
         validateCandidate: async (directory) => {
-          const validated = await validateExtractedPet(directory);
+          const { metadata: validated } = await validateExtractedPet(directory);
           if (validated.id !== catalogPet.id) throw new Error("Catalog pet package id does not match the requested pet.");
         },
         mutateState: () => installPetState({
@@ -97,8 +92,7 @@ export async function installPet(petId: string): Promise<OpenPetsStateV1> {
 }
 
 /**
- * Replace an installed catalog pet with its catalog wardrobe package ("Get
- * outfits" / "Update outfits"). Reuses the backup-and-promote install
+ * Replace an installed catalog pet with its full catalog package. Reuses the backup-and-promote install
  * transaction, so a failed download or invalid package leaves the current pet
  * untouched. Wardrobe preferences are keyed by pet id and survive the swap.
  */
@@ -112,18 +106,20 @@ export async function installPetWardrobe(petId: string): Promise<OpenPetsStateV1
     // Local folder/ZIP imports have no source; replacing them with the catalog
     // package would discard local edits, so only catalog installs qualify.
     if (!installed.source || !("zip" in installed.source)) {
-      throw new Error("Only pets installed from the catalog can get outfits from the catalog.");
+      throw new Error("Only pets installed from the catalog can get pet extras from the catalog.");
     }
     const catalogPet = await getCatalogPet(petId);
-    if (!catalogPet.wardrobeZip) throw new Error("This pet has no outfits in the catalog.");
+    if (!catalogPet.wardrobeZip) throw new Error("This pet has no extras in the catalog.");
     const wardrobeZip = catalogPet.wardrobeZip;
     const zip = await downloadPetZip(wardrobeZip);
     const candidate = await createPetInstallCandidate(petsRoot, petId);
     try {
       await extractPetZip(zip, candidate);
-      const metadata = await validateExtractedPet(candidate);
+      const petPackage = await validateExtractedPet(candidate);
+      if (petPackage.format !== "classic") throw new Error("Catalog full package does not contain pet extras.");
+      const { metadata } = petPackage;
       if (metadata.id !== petId) throw new Error("Catalog wardrobe package id does not match the installed pet.");
-      if (!metadata.wardrobe) throw new Error("Catalog wardrobe package does not contain a wardrobe.");
+      if (!metadata.wardrobe && !metadata.activities?.length) throw new Error("Catalog full package does not contain pet extras.");
       const state = await runPetInstallTransaction({
         petsRoot,
         petId,
@@ -131,7 +127,7 @@ export async function installPetWardrobe(petId: string): Promise<OpenPetsStateV1
         lockAlreadyHeld: true,
         validateCandidate: async (directory) => {
           const validated = await validateExtractedPet(directory);
-          if (validated.id !== petId || !validated.wardrobe) throw new Error("Catalog wardrobe package changed during installation.");
+          if (validated.format !== "classic" || validated.metadata.id !== petId || (!validated.metadata.wardrobe && !validated.metadata.activities?.length)) throw new Error("Catalog full package changed during installation.");
         },
         mutateState: () => upsertPetState({
           id: petId,
@@ -188,12 +184,15 @@ async function installPetFromZipBufferWithResult(zip: Buffer): Promise<LocalPetI
   const candidate = await createPetInstallStagingCandidate(petsRoot);
   try {
     await extractPetZip(zip, candidate);
-    const metadata = await validateExtractedPet(candidate);
+    const { metadata } = await validateExtractedPet(candidate);
     const state = await runPetInstallTransaction({
       petsRoot,
       petId: metadata.id,
       candidateDir: candidate,
-      validateCandidate: async (directory) => { await validateExtractedPet(directory); },
+      validateCandidate: async (directory) => {
+        const candidatePackage = await validateExtractedPet(directory);
+        if (candidatePackage.metadata.id !== metadata.id) throw new Error("Pet package id changed during installation.");
+      },
       mutateState: () => upsertPetState({ id: metadata.id, displayName: metadata.displayName, description: metadata.description }),
     });
     notifyPetInstallationChanged(metadata.id);
@@ -208,7 +207,7 @@ export async function installPetFromFolder(folderPath: string): Promise<OpenPets
   return (await installPetFromFolderWithResult(folderPath)).state;
 }
 
-export async function installPetFromFolderWithResult(folderPath: string): Promise<LocalPetInstallResult> {
+export async function installPetFromFolderWithResult(folderPath: string, expectedId?: string): Promise<LocalPetInstallResult> {
   const sourceDir = resolve(folderPath);
   const sourceStats = await lstat(sourceDir);
   if (sourceStats.isSymbolicLink()) throw new Error("Pet folder cannot be a symlink.");
@@ -216,19 +215,24 @@ export async function installPetFromFolderWithResult(folderPath: string): Promis
   if (await realpath(sourceDir) !== sourceDir) throw new Error("Pet folder path is not canonical.");
   const parsed = JSON.parse((await readBoundedRegularFile(join(sourceDir, "pet.json"), maxCodexPetJsonBytes, "pet.json")).toString("utf8")) as unknown;
   const parsedId = isRecord(parsed) && typeof parsed.id === "string" ? parsed.id : basename(sourceDir);
-  const metadata = validateCodexPetMetadata(parsed, parsedId);
+  const petPackage = validatePetPackageMetadata(parsed, parsedId);
+  const { metadata } = petPackage;
+  if (expectedId !== undefined && metadata.id !== expectedId) throw new Error("Pet package id does not match the expected pet.");
   assertSafePetId(metadata.id);
   const petsRoot = getPetsRoot();
   const candidate = await createPetInstallCandidate(petsRoot, metadata.id);
   try {
     assertInsideRoot(petsRoot, candidate);
-    await validatePetAtlases(sourceDir, metadata, maxCodexSpritesheetBytes, { copyTo: candidate });
+    await validateDesktopPetPackageAssets(sourceDir, petPackage, { copyTo: candidate });
     await writeFile(join(candidate, "pet.json"), `${JSON.stringify(metadata, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
     const state = await runPetInstallTransaction({
       petsRoot,
       petId: metadata.id,
       candidateDir: candidate,
-      validateCandidate: async (directory) => { await validateExtractedPet(directory); },
+      validateCandidate: async (directory) => {
+        const candidatePackage = await validateExtractedPet(directory);
+        if (candidatePackage.metadata.id !== metadata.id) throw new Error("Pet package id changed during installation.");
+      },
       mutateState: () => upsertPetState({ id: metadata.id, displayName: metadata.displayName, description: metadata.description }),
     });
     notifyPetInstallationChanged(metadata.id);
@@ -347,169 +351,21 @@ function validateZipMagic(buffer: Buffer): void {
 }
 
 async function extractPetZip(zip: Buffer, tempDir: string): Promise<void> {
-  const zipFile = await openZipFromBuffer(zip);
-  const pathTracker = new ZipEntryPathTracker();
-  const seenRequired = new Set<string>();
-  let fileCount = 0;
-  let extractedTotal = 0;
-
-  try {
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      let settled = false;
-
-      const reject = (error: unknown): void => {
-        if (settled) return;
-        settled = true;
-        zipFile.close();
-        rejectPromise(error instanceof Error ? error : new Error("Zip extraction failed."));
-      };
-
-      zipFile.on("error", reject);
-      zipFile.on("end", () => {
-        if (settled) return;
-        settled = true;
-        resolvePromise();
-      });
-
-      zipFile.on("entry", (entry) => {
-        void processEntry(entry).then(() => {
-          if (!settled) zipFile.readEntry();
-        }).catch(reject);
-      });
-
-      const processEntry = async (entry: Entry): Promise<void> => {
-        validateEntryMetadata(entry);
-        const safePath = pathTracker.accept(entry.fileName);
-
-        if (safePath.isDirectory) {
-          return;
-        }
-
-        if (!safePath.relativeOutputPath) {
-          throw new Error("Zip file entry is missing an output path.");
-        }
-
-        fileCount += 1;
-        if (fileCount > maxFiles) throw new Error("Zip contains too many files.");
-        if (safePath.relativeOutputPath === "pet.json" && entry.uncompressedSize > maxCodexPetJsonBytes) throw new Error("pet.json is too large.");
-        if (entry.uncompressedSize > maxIndividualFileBytes) throw new Error("Zip entry is too large.");
-        extractedTotal += entry.uncompressedSize;
-        if (extractedTotal > maxExtractedTotalBytes) throw new Error("Zip extracted total is too large.");
-
-        const outputPath = resolve(tempDir, safePath.relativeOutputPath);
-        assertOutputPathInside(tempDir, outputPath);
-        seenRequired.add(safePath.relativeOutputPath);
-        if (safePath.relativeOutputPath.includes("/")) {
-          await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
-        }
-        await writeEntry(entry, zipFile, outputPath, entry.uncompressedSize, safePath.relativeOutputPath === "pet.json" ? maxCodexPetJsonBytes : maxIndividualFileBytes);
-      };
-
-      zipFile.readEntry();
-    });
-  } finally {
-    zipFile.close();
-  }
-
-  // Nested outfit/activity assets are matched against the manifest in validateExtractedPet.
-  assertPetPackageFiles([...seenRequired].filter((path) => !path.includes("/")));
+  const format = await detectPetZipFormat(zip);
+  const files = await extractPetArchive(zip, tempDir, { format });
+  if (format === "classic") assertPetPackageFiles(files);
 }
 
-function openZipFromBuffer(buffer: Buffer): Promise<ZipFile> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    yauzl.fromBuffer(buffer, { lazyEntries: true, validateEntrySizes: true, strictFileNames: true }, (error, zipFile) => {
-      if (error) {
-        rejectPromise(error);
-        return;
-      }
-
-      if (!zipFile) {
-        rejectPromise(new Error("Zip file could not be opened."));
-        return;
-      }
-
-      resolvePromise(zipFile);
-    });
-  });
-}
-
-function validateEntryMetadata(entry: Entry): void {
-  if (entry.isEncrypted()) throw new Error("Encrypted zip entries are not supported.");
-  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
-    throw new Error("Unsupported zip entry compression method.");
-  }
-  if (entry.compressedSize > maxZipDownloadBytes) throw new Error("Zip entry compressed size is too large.");
-  if (entry.uncompressedSize > maxIndividualFileBytes) throw new Error("Zip entry uncompressed size is too large.");
-
-  const unixMode = getUnixMode(entry);
-  if (unixMode === null) return;
-
-  const type = unixMode & 0o170000;
-  const isKnownFileType = type !== 0;
-  const isRegularFile = type === 0o100000;
-  const isDirectory = type === 0o040000;
-  if (isKnownFileType && !isRegularFile && !isDirectory) {
-    throw new Error("Zip entry special files are not supported.");
-  }
-}
-
-function getUnixMode(entry: Entry): number | null {
-  if ((entry.versionMadeBy >> 8) !== 3) {
-    return null;
-  }
-
-  return (entry.externalFileAttributes >> 16) & 0o177777;
-}
-
-function writeEntry(entry: Entry, zipFile: ZipFile, outputPath: string, expectedBytes: number, maxBytes: number): Promise<void> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    zipFile.openReadStream(entry, (error, readStream) => {
-      if (error) {
-        rejectPromise(error);
-        return;
-      }
-
-      if (!readStream) {
-        rejectPromise(new Error("Zip entry stream could not be opened."));
-        return;
-      }
-
-      let actualBytes = 0;
-      const counter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          actualBytes += chunk.byteLength;
-          if (actualBytes > maxBytes) {
-            callback(new Error("Zip entry exceeded individual size limit."));
-            return;
-          }
-          callback(null, chunk);
-        },
-      });
-
-      pipeline(readStream, counter, createWriteStream(outputPath, { mode: 0o600 }))
-        .then(() => {
-          if (actualBytes !== expectedBytes) {
-            rejectPromise(new Error("Zip entry extracted size did not match metadata."));
-            return;
-          }
-
-          resolvePromise();
-        })
-        .catch(rejectPromise);
-    });
-  });
-}
-
-async function validateExtractedPet(tempDir: string): Promise<CodexPetMetadata> {
+async function validateExtractedPet(tempDir: string): Promise<PetPackage> {
   const petJsonPath = join(tempDir, "pet.json");
   assertOutputPathInside(tempDir, petJsonPath);
 
   const parsed = JSON.parse((await readBoundedRegularFile(petJsonPath, maxCodexPetJsonBytes, "pet.json")).toString("utf8")) as unknown;
   const parsedId = isRecord(parsed) && typeof parsed.id === "string" ? parsed.id : basename(tempDir);
-  const metadata = validateCodexPetMetadata(parsed, parsedId);
-  assertSafePetId(metadata.id);
-  await validatePetAtlases(tempDir, metadata, maxIndividualFileBytes, { exactPackage: true });
-  return metadata;
+  const petPackage = validatePetPackageMetadata(parsed, parsedId);
+  assertSafePetId(petPackage.metadata.id);
+  await validateDesktopPetPackageAssets(tempDir, petPackage, { exactPackage: true });
+  return petPackage;
 }
 
 

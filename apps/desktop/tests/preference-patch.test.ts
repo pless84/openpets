@@ -252,6 +252,13 @@ for (const { key, errMsg } of booleanKeys) {
 }
 
 {
+  assert.equal(validatePreferencePatch({ motionPlaybackSpeed: 1.5 }).motionPlaybackSpeed, 1.5);
+  assert.throws(() => validatePreferencePatch({ motionPlaybackSpeed: 0.5 }), /Invalid Motion playback speed/);
+  assert.throws(() => validatePreferencePatch({ motionPlaybackSpeed: "fast" }), /Invalid Motion playback speed/);
+  console.log("validatePreferencePatch: Motion playback speed — PASS");
+}
+
+{
   assert.deepEqual(
     validatePreferencePatch({ notificationMirrorEnabled: true, notificationMirrorIncludeBody: false, notificationMirrorIgnoredApps: "Spotify, KDE Connect" }),
     { notificationMirrorEnabled: true, notificationMirrorIncludeBody: false, notificationMirrorIgnoredApps: "Spotify, KDE Connect" },

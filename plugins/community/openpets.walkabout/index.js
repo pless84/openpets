@@ -7,6 +7,10 @@
 export const SCHEDULE_ID = "walkabout-tick";
 export const STATUS_ACTIVE = "walkabout";
 export const CONFIG_KEY = "config";
+export const COMPANION_COMMAND_ID = "walkabout.companion-toggle";
+const enabledCompanionsStorageKey = "enabled-companions";
+const legacyDisabledPetsStorageKey = "disabled-pinned-pets";
+const dragResumeDelayMs = 1000;
 
 /** Duration multipliers per speed setting (ms per move). */
 export const SPEED_DURATION = {
@@ -85,13 +89,19 @@ export function nextPatrolTarget(position, goingRight) {
 
 // ── Mode runners ───────────────────────────────────────────────────────────────
 
+function getPetHandle(ctx, petId) {
+  return ctx.pets.get(petId);
+}
+
 /**
  * Starts wander mode. Returns a stop function.
  * @param {import("@open-pets/plugin-sdk").OpenPetsContext} ctx
  * @param {ReturnType<typeof cleanConfig>} cfg
+ * @param {string} petId
  * @returns {() => void}
  */
-export function startWander(ctx, cfg) {
+export function startWander(ctx, cfg, petId) {
+  const pet = getPetHandle(ctx, petId);
   let active = true;
   let busy = false;
 
@@ -99,7 +109,7 @@ export function startWander(ctx, cfg) {
     if (!active || busy) return;
     busy = true;
     try {
-      await ctx.pet.wander({
+      await pet.wander({
         distance: WANDER_DISTANCE,
         durationMs: SPEED_DURATION[cfg.speed],
       });
@@ -111,8 +121,8 @@ export function startWander(ctx, cfg) {
   }
 
   // Initial step after a short delay so the plugin feels alive immediately.
-  const initialTimer = setTimeout(() => step(), 400);
-  const intervalId = setInterval(() => step(), cfg.intervalMs);
+  const initialTimer = setTimeout(() => { void step(); }, 400);
+  const intervalId = setInterval(() => { void step(); }, cfg.intervalMs);
 
   return function stop() {
     active = false;
@@ -125,21 +135,23 @@ export function startWander(ctx, cfg) {
  * Starts follow-cursor mode. Returns a stop function.
  * @param {import("@open-pets/plugin-sdk").OpenPetsContext} ctx
  * @param {ReturnType<typeof cleanConfig>} cfg
+ * @param {string} petId
  * @returns {() => void}
  */
-export function startFollowCursor(ctx, cfg) {
+export function startFollowCursor(ctx, cfg, petId) {
+  const pet = getPetHandle(ctx, petId);
   // Lag 0 = instant (brisk), 0.85 = slow trail, 0.7 = normal.
   const lagBySpeed = { slow: 0.88, normal: 0.72, brisk: 0.45 };
   const lag = lagBySpeed[cfg.speed];
 
   let stopped = false;
-  ctx.pet.followCursor({ enabled: true, lag }).catch((err) => {
+  pet.followCursor({ enabled: true, lag }).catch((err) => {
     if (!stopped) ctx.log.warn("followCursor failed", err?.message);
   });
 
   return function stop() {
     stopped = true;
-    ctx.pet.followCursor({ enabled: false }).catch(() => {});
+    pet.followCursor({ enabled: false }).catch(() => {});
   };
 }
 
@@ -147,9 +159,11 @@ export function startFollowCursor(ctx, cfg) {
  * Starts patrol mode. Returns a stop function.
  * @param {import("@open-pets/plugin-sdk").OpenPetsContext} ctx
  * @param {ReturnType<typeof cleanConfig>} cfg
+ * @param {string} petId
  * @returns {() => void}
  */
-export function startPatrol(ctx, cfg) {
+export function startPatrol(ctx, cfg, petId) {
+  const pet = getPetHandle(ctx, petId);
   let active = true;
   let busy = false;
   let goingRight = true;
@@ -158,10 +172,10 @@ export function startPatrol(ctx, cfg) {
     if (!active || busy) return;
     busy = true;
     try {
-      const state = await ctx.pet.getState();
+      const state = await pet.getState();
       const { target, nextDirection } = nextPatrolTarget(state.position, goingRight);
       goingRight = nextDirection;
-      await ctx.pet.moveTo(target, { durationMs: SPEED_DURATION[cfg.speed], easing: "ease-in-out" });
+      await pet.moveTo(target, { durationMs: SPEED_DURATION[cfg.speed], easing: "ease-in-out" });
     } catch (err) {
       ctx.log.warn("patrol step failed", err?.message);
     } finally {
@@ -169,8 +183,8 @@ export function startPatrol(ctx, cfg) {
     }
   }
 
-  const initialTimer = setTimeout(() => step(), 300);
-  const intervalId = setInterval(() => step(), cfg.intervalMs);
+  const initialTimer = setTimeout(() => { void step(); }, 300);
+  const intervalId = setInterval(() => { void step(); }, cfg.intervalMs);
 
   return function stop() {
     active = false;
@@ -185,18 +199,86 @@ export function startPatrol(ctx, cfg) {
  * Starts the appropriate mode and returns its stop function.
  * @param {import("@open-pets/plugin-sdk").OpenPetsContext} ctx
  * @param {ReturnType<typeof cleanConfig>} cfg
+ * @param {string} petId
  * @returns {() => void}
  */
-function startModeRunner(ctx, cfg) {
+function startModeRunner(ctx, cfg, petId) {
   switch (cfg.mode) {
-    case "follow-cursor": return startFollowCursor(ctx, cfg);
-    case "patrol":        return startPatrol(ctx, cfg);
-    default:              return startWander(ctx, cfg);
+    case "follow-cursor": return startFollowCursor(ctx, cfg, petId);
+    case "patrol":        return startPatrol(ctx, cfg, petId);
+    default:              return startWander(ctx, cfg, petId);
   }
 }
 
-export function startMode(ctx, cfg) {
-  return startModeRunner(ctx, cfg);
+export function startMode(ctx, cfg, petId) {
+  return startModeRunner(ctx, cfg, petId);
+}
+
+function createPetRunner(ctx, petId, cfg, onResume) {
+  const pet = getPetHandle(ctx, petId);
+  let active = true;
+  let activityResumeTimer = null;
+  let dragResumeTimer = null;
+  let activityResumeGeneration = 0;
+  let modeStopped = false;
+  const pauseReasons = new Set();
+  let stopMode = startMode(ctx, cfg, petId);
+
+  function stopModeIfRunning() {
+    if (modeStopped) return Promise.resolve();
+    stopMode();
+    modeStopped = true;
+    return pet.cancelMove().catch(() => {});
+  }
+
+  function resumeIfUnpaused() {
+    if (!active || pauseReasons.size > 0 || !modeStopped) return;
+    stopMode = startMode(ctx, cfg, petId);
+    modeStopped = false;
+    onResume();
+  }
+
+  return {
+    pause() {
+      if (!active) return Promise.resolve();
+      pauseReasons.add("activity");
+      const canceledMove = stopModeIfRunning();
+      const generation = ++activityResumeGeneration;
+      clearTimeout(activityResumeTimer);
+      activityResumeTimer = setTimeout(() => {
+        if (!active || generation !== activityResumeGeneration) return;
+        activityResumeTimer = null;
+        pauseReasons.delete("activity");
+        resumeIfUnpaused();
+      }, cfg.intervalMs * 2);
+      return canceledMove;
+    },
+    pauseForDrag() {
+      if (!active) return Promise.resolve();
+      clearTimeout(dragResumeTimer);
+      dragResumeTimer = null;
+      pauseReasons.add("drag");
+      return stopModeIfRunning();
+    },
+    resumeAfterDrag() {
+      if (!active || !pauseReasons.delete("drag")) return;
+      dragResumeTimer = setTimeout(() => {
+        dragResumeTimer = null;
+        resumeIfUnpaused();
+      }, dragResumeDelayMs);
+    },
+    stop() {
+      if (!active) return Promise.resolve();
+      active = false;
+      activityResumeGeneration += 1;
+      clearTimeout(activityResumeTimer);
+      activityResumeTimer = null;
+      clearTimeout(dragResumeTimer);
+      dragResumeTimer = null;
+      pauseReasons.clear();
+      return stopModeIfRunning();
+    },
+  };
 }
 
 // ── Plugin entry ───────────────────────────────────────────────────────────────
@@ -206,80 +288,254 @@ export function startMode(ctx, cfg) {
  * @param {import("@open-pets/plugin-sdk").OpenPetsPluginEntry} OpenPetsPlugin
  */
 export function register(OpenPetsPlugin) {
-  let cleanup = () => {};
+  let cleanup = async () => {};
 
   OpenPetsPlugin.register({
     async start(ctx) {
-      cleanup();
+      await cleanup();
       let active = true;
-      let cfg = cleanConfig(await ctx.config.get());
-      let stopCurrentMode = startMode(ctx, cfg);
+      let cfg = cleanConfig({});
+      const enabledCompanions = new Set();
+      const draggingPets = new Set();
+      const runners = new Map();
+      const movementOwners = new Map();
+      const ownershipOperations = new Map();
+      let currentPets = [];
+      let commandRefresh = Promise.resolve();
+      let configChanges = Promise.resolve();
+      let configRevision = 0;
+      let legacyDisabledPets = null;
+      let unsubPets = () => {};
+      let unsubConfig = () => {};
+      let unsubActivity = () => {};
+      let unsubDragStart = () => {};
+      let unsubDragEnd = () => {};
 
-      // Set a visible status so the user can see the plugin is active.
-      await ctx.status.set({ text: ctx.t("status.active", { mode: cfg.mode }), tone: "info" });
+      function setCurrentPets(pets) {
+        const unique = new Map();
+        for (const pet of pets) {
+          if (typeof pet?.companionId !== "string" || unique.has(pet.companionId)) continue;
+          unique.set(pet.companionId, pet);
+        }
+        currentPets = [...unique.values()];
+      }
 
-      // Transient-pulse busy gate — resumes automatically via timer.
-      // Production never emits kind:"idle"/active:false, so the old enter/exit
-      // model would pause forever. Instead: each activity pulse restarts a
-      // self-cancelling timer; when it fires the pet walks again.
-      /** @type {ReturnType<typeof setTimeout>|null} */
-      let resumeTimer = null;
-      let resumeGeneration = 0;
-
-      // React to config changes — tear down old mode, spin up new one.
-      // Also cancels any pending resume so a stale timer cannot restart a
-      // mode that belongs to the old config.
-      const unsubConfig = ctx.config.onChange(async (newRaw) => {
+      cleanup = async function stopWalkabout() {
         if (!active) return;
-        const newCfg = cleanConfig(newRaw);
-        clearTimeout(resumeTimer);
-        resumeTimer = null;
-        stopCurrentMode();
-        cfg = newCfg;
-        stopCurrentMode = startMode(ctx, cfg);
-        await ctx.status.set({ text: ctx.t("status.active", { mode: cfg.mode }), tone: "info" });
-      });
-
-      // Pause on agent:activity — transient pulse model scoped to default pet.
-      // - Ignores events from other session pets (cross-session leak fix).
-      // - Only reacts to active:true pulses; no active:false branch needed.
-      // NOTE: walkabout drives only ctx.pet (the default pet). Multi-pet driving
-      // via ctx.pets.list() is deferred — pool/lease pets are not motion-addressable.
-      const unsubActivity = ctx.events.on("agent:activity", async (event) => {
-        if (!cfg.pauseWhenBusy) return;
-        if ((event?.surface ?? "default") !== "default") return; // ignore other surfaces
-        if (event?.petId && event.petId !== "default") return;   // ignore other sessions' pets
-        if (event?.active !== true) return;                    // only react to activity pulses
-
-        const generation = ++resumeGeneration;
-        stopCurrentMode();
-        clearTimeout(resumeTimer);
-        await ctx.status.set({ text: ctx.t("status.paused"), tone: "warning" });
-        if (!active || generation !== resumeGeneration) return;
-
-        resumeTimer = setTimeout(() => {
-          if (!active || generation !== resumeGeneration) return;
-          resumeTimer = null;
-          stopCurrentMode();
-          stopCurrentMode = startMode(ctx, cfg);
-          ctx.status.set({ text: ctx.t("status.active", { mode: cfg.mode }), tone: "info" }).catch(() => {});
-        }, cfg.intervalMs * 2);
-      });
-
-      cleanup = function stopWalkabout() {
         active = false;
-        resumeGeneration += 1;
-        clearTimeout(resumeTimer);
-        resumeTimer = null;
-        stopCurrentMode();
+        const cancelMoves = [...runners.values()].map((runner) => runner.stop());
+        runners.clear();
+        draggingPets.clear();
+        const releaseOwners = [...movementOwners.entries()].map(([petId, pet]) => {
+          movementOwners.delete(petId);
+          return setMovementOwnership(petId, pet, false).catch(() => undefined);
+        });
+        unsubPets();
         unsubConfig();
         unsubActivity();
-        ctx.status.clear().catch(() => {});
+        unsubDragStart();
+        unsubDragEnd();
+        await Promise.all([...releaseOwners, ...cancelMoves]);
+        await configChanges.catch(() => undefined);
+        await commandRefresh.catch(() => undefined);
+        await ctx.commands.unregister(COMPANION_COMMAND_ID).catch(() => {});
+        await ctx.status.clear().catch(() => {});
       };
+
+      function setMovementOwnership(petId, pet, owned) {
+        const previous = ownershipOperations.get(petId) ?? Promise.resolve();
+        const operation = previous.catch(() => undefined).then(() => pet.setAutomaticMovement(owned));
+        ownershipOperations.set(petId, operation);
+        return operation;
+      }
+
+      cfg = cleanConfig(await ctx.config.get());
+      if (!active) return;
+
+      try {
+        const storedEnabled = await ctx.storage.get(enabledCompanionsStorageKey);
+        if (Array.isArray(storedEnabled)) {
+          for (const id of storedEnabled) {
+            if (typeof id === "string") enabledCompanions.add(id);
+          }
+        } else {
+          const legacy = await ctx.storage.get(legacyDisabledPetsStorageKey);
+          if (Array.isArray(legacy)) legacyDisabledPets = new Set(legacy.filter((id) => typeof id === "string"));
+        }
+      } catch (err) {
+        ctx.log.warn("could not load per-pet movement preferences", err?.message);
+      }
+      if (!active) return;
+
+      function reconcileRunners() {
+        const controllable = currentPets.filter((pet) => pet.visible && enabledCompanions.has(pet.companionId));
+        const desiredIds = new Set(controllable.map((pet) => pet.companionId));
+        for (const [petId, handle] of movementOwners) {
+          if (desiredIds.has(petId)) continue;
+          movementOwners.delete(petId);
+          void setMovementOwnership(petId, handle, false).catch(() => undefined);
+        }
+        for (const petId of draggingPets) {
+          if (!desiredIds.has(petId)) draggingPets.delete(petId);
+        }
+        // Drag ownership lasts while Walkabout controls the pet, even when its
+        // individual wander timer is paused, so repositioning never becomes a fling.
+        for (const pet of controllable) {
+          if (movementOwners.has(pet.companionId)) continue;
+          const petHandle = getPetHandle(ctx, pet.companionId);
+          movementOwners.set(pet.companionId, petHandle);
+          void setMovementOwnership(pet.companionId, petHandle, true).catch((err) => {
+            if (movementOwners.get(pet.companionId) === petHandle) movementOwners.delete(pet.companionId);
+            ctx.log.warn("could not register automatic movement", err?.message);
+          });
+        }
+        for (const [petId, runner] of runners) {
+          if (!desiredIds.has(petId)) {
+            void runner.stop();
+            runners.delete(petId);
+          }
+        }
+        for (const pet of controllable) {
+          if (runners.has(pet.companionId)) continue;
+          let runner;
+          runner = createPetRunner(ctx, pet.companionId, cfg, () => {
+            if (!active || runners.get(pet.companionId) !== runner) return;
+            ctx.status.set({ text: ctx.t("status.active", { mode: cfg.mode }), tone: "info" }).catch(() => {});
+          });
+          runners.set(pet.companionId, runner);
+          if (draggingPets.has(pet.companionId)) void runner.pauseForDrag();
+        }
+      }
+
+      function refreshCompanionCommand() {
+        commandRefresh = commandRefresh.catch(() => undefined).then(async () => {
+          if (!active) return;
+          const companions = currentPets.filter((pet) => pet.visible);
+          if (companions.length === 0) {
+            await ctx.commands.unregister(COMPANION_COMMAND_ID);
+            return;
+          }
+
+          const enabledPet = companions.find((pet) => enabledCompanions.has(pet.companionId));
+          const options = companions.map((pet) => {
+            const name = pet.name.length > 60 ? `${pet.name.slice(0, 57)}…` : pet.name;
+            const label = ctx.t(enabledCompanions.has(pet.companionId) ? "command.pet.moving" : "command.pet.paused", { name });
+            return { label, value: pet.companionId };
+          });
+          await ctx.commands.register({
+            id: COMPANION_COMMAND_ID,
+            title: ctx.t("command.toggle.title"),
+            description: ctx.t("command.toggle.description"),
+            form: {
+              fields: [{
+                id: "petId",
+                type: "select",
+                label: ctx.t("command.toggle.field"),
+                default: enabledPet?.companionId ?? companions[0].companionId,
+                options,
+              }],
+              submitLabel: ctx.t("command.toggle.submit"),
+            },
+          }, async (values = {}) => {
+            if (!active) return;
+            const selectedId = typeof values.petId === "string" ? values.petId : "";
+            const selectedPet = currentPets.find((pet) => pet.companionId === selectedId && pet.visible);
+            if (!selectedPet) return;
+            if (enabledCompanions.has(selectedId)) enabledCompanions.delete(selectedId);
+            else enabledCompanions.add(selectedId);
+            reconcileRunners();
+            await ctx.status.set({ text: ctx.t(runners.size ? "status.active" : "status.paused", { mode: cfg.mode }), tone: "info" });
+            try {
+              await ctx.storage.set(enabledCompanionsStorageKey, [...enabledCompanions]);
+            } catch (err) {
+              ctx.log.warn("could not save per-pet movement preferences", err?.message);
+            }
+            await refreshCompanionCommand();
+          });
+        }).catch((err) => {
+          ctx.log.warn("companion movement command update failed", err?.message);
+        });
+        return commandRefresh;
+      }
+
+      // Startup remains quiet until at least one companion has opted in.
+      await ctx.status.set({ text: ctx.t(enabledCompanions.size ? "status.active" : "status.paused", { mode: cfg.mode }), tone: "info" });
+      if (!active) return;
+
+      let petListRevision = 0;
+      unsubPets = ctx.pets.onChange((pets) => {
+        if (!active) return;
+        petListRevision += 1;
+        setCurrentPets(pets);
+        if (legacyDisabledPets === null) reconcileRunners();
+        void refreshCompanionCommand();
+      });
+      const initialRevision = petListRevision;
+      const initialPets = await ctx.pets.list();
+      if (!active) return;
+      if (petListRevision === initialRevision) {
+        setCurrentPets(initialPets);
+      }
+      if (legacyDisabledPets !== null) {
+        for (const pet of currentPets) {
+          if (!legacyDisabledPets.has(`pinned:${pet.petId}`)) enabledCompanions.add(pet.companionId);
+        }
+        await ctx.storage.set(enabledCompanionsStorageKey, [...enabledCompanions]);
+        legacyDisabledPets = null;
+      }
+      reconcileRunners();
+      await ctx.status.set({ text: ctx.t(runners.size ? "status.active" : "status.paused", { mode: cfg.mode }), tone: "info" });
+      await refreshCompanionCommand();
+      if (!active) return;
+
+      // React to config changes — tear down old mode, spin up new one.
+      unsubConfig = ctx.config.onChange((newRaw) => {
+        const revision = ++configRevision;
+        cfg = cleanConfig(newRaw);
+        configChanges = configChanges.catch(() => undefined).then(async () => {
+          if (!active || revision !== configRevision) return;
+          const previousRunners = [...runners.values()];
+          runners.clear();
+          await Promise.all(previousRunners.map((runner) => runner.stop()));
+          if (!active || revision !== configRevision) return;
+          reconcileRunners();
+          await ctx.status.set({ text: ctx.t(runners.size ? "status.active" : "status.paused", { mode: cfg.mode }), tone: "info" });
+        });
+        return configChanges;
+      });
+
+      // A busy pulse pauses only the companion identified by the event.
+      unsubActivity = ctx.events.on("agent:activity", async (event) => {
+        if (!cfg.pauseWhenBusy) return;
+        if (event?.active !== true) return;                    // only react to activity pulses
+        const pet = currentPets.find((candidate) => candidate.companionId === event.petId);
+        const runner = pet && runners.get(pet.companionId);
+        if (!runner) return;
+        await runner.pause();
+        await ctx.status.set({ text: ctx.t("status.paused"), tone: "warning" });
+      });
+
+      // A manual reposition owns the window until dragEnd. Pausing just this
+      // pet's runner prevents a new move during the drag or immediately after it.
+      unsubDragStart = ctx.events.on("pet:dragStart", (event) => {
+        if (typeof event?.petId !== "string") return;
+        const draggedPet = currentPets.find((pet) => pet.companionId === event.petId);
+        if (!draggedPet) return;
+        draggingPets.add(draggedPet.companionId);
+        void runners.get(draggedPet.companionId)?.pauseForDrag();
+      });
+      unsubDragEnd = ctx.events.on("pet:dragEnd", (event) => {
+        if (typeof event?.petId !== "string") return;
+        const pet = currentPets.find((candidate) => candidate.companionId === event.petId);
+        if (!pet) return;
+        draggingPets.delete(pet.companionId);
+        runners.get(pet.companionId)?.resumeAfterDrag();
+      });
+
     },
-    stop() {
-      cleanup();
-      cleanup = () => {};
+    async stop() {
+      await cleanup();
+      cleanup = async () => {};
     },
   });
 }

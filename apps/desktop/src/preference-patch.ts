@@ -5,9 +5,8 @@
  * without an Electron process context.
  */
 
-import { type BubbleDurationScaleValue, type BubbleScaleValue, type BubbleTheme, maxNotificationMirrorIgnoredAppsLength, normalizeBubbleDurationScale, normalizeBubbleScale, normalizeBubbleTheme, normalizeAppearanceTheme, normalizeHudScale, normalizePetButtonsPosition, normalizePetButtonsSize, normalizePetScale, normalizeWaitingAnimationDurationMs, type AppearanceTheme, type PetButtonsPosition, type PetButtonsSize, type WaitingAnimationDurationMs } from "./app-state-core.js";
+import { maxNotificationMirrorIgnoredAppsLength, type MotionPlaybackSpeedValue, normalizeMotionPlaybackSpeed, type BubbleDurationScaleValue, type BubbleScaleValue, type BubbleTheme, normalizeBubbleDurationScale, normalizeBubbleScale, normalizeBubbleTheme, normalizeAppearanceTheme, normalizeHudScale, normalizePetButtonsPosition, normalizePetButtonsSize, normalizePetScale, normalizeWaitingAnimationDurationMs, type AppearanceTheme, type PetButtonsPosition, type PetButtonsSize, type WaitingAnimationDurationMs } from "./app-state-core.js";
 import { isSupportedLocale, type LocalePreference } from "./i18n/index.js";
-import { validateReactionAnimationOverrides } from "./reaction-animation-mapping.js";
 import { validatePetAssistantPersonalityPatch, type PetAssistantPersonalityPatch } from "./pet-assistant-personality.js";
 import { validateVoiceAssistantShortcut } from "./voice-assistant-shortcut.js";
 
@@ -19,13 +18,13 @@ export type PreferencePatch = {
   hudScale?: number;
   bubbleScale?: BubbleScaleValue;
   bubbleDurationScale?: BubbleDurationScaleValue;
+  motionPlaybackSpeed?: MotionPlaybackSpeedValue;
   bubbleTheme?: BubbleTheme;
   notificationMirrorEnabled?: boolean;
   notificationMirrorIncludeBody?: boolean;
   notificationMirrorIgnoredApps?: string;
   waitingAnimationDurationMs?: WaitingAnimationDurationMs;
   idleCursorGazeEnabled?: boolean;
-  reactionAnimationOverrides?: ReturnType<typeof validateReactionAnimationOverrides>;
   petPoolEnabled?: boolean;
   petConfinementEnabled?: boolean;
   petCrossDisplayEnabled?: boolean;
@@ -134,6 +133,12 @@ export function validatePreferencePatch(value: unknown): PreferencePatch {
     patch.bubbleDurationScale = durationScale;
   }
 
+  if ("motionPlaybackSpeed" in value) {
+    const speed = normalizeMotionPlaybackSpeed(value.motionPlaybackSpeed);
+    if (speed !== value.motionPlaybackSpeed) throw new Error("Invalid Motion playback speed value.");
+    patch.motionPlaybackSpeed = speed;
+  }
+
   if ("bubbleTheme" in value) {
     const theme = normalizeBubbleTheme(value.bubbleTheme);
     if (theme !== value.bubbleTheme) throw new Error("Invalid speech bubble theme value.");
@@ -157,10 +162,6 @@ export function validatePreferencePatch(value: unknown): PreferencePatch {
     const durationMs = normalizeWaitingAnimationDurationMs(value.waitingAnimationDurationMs);
     if (durationMs !== value.waitingAnimationDurationMs) throw new Error("Invalid waiting animation duration value.");
     patch.waitingAnimationDurationMs = durationMs;
-  }
-
-  if ("reactionAnimationOverrides" in value) {
-    patch.reactionAnimationOverrides = validateReactionAnimationOverrides(value.reactionAnimationOverrides);
   }
 
   if ("personality" in value) {

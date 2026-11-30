@@ -11,19 +11,22 @@ end to end, and the vocabulary used throughout the rest of the docs.
 
 ## The product in one sentence
 
-A small animated pet lives on your desktop and reacts to what your coding agent
-is doing - thinking, editing, waiting for permission, succeeding, failing - and
-can be extended with companion plugins, while pets themselves are downloadable
-from a public catalog.
+Choose pets from a catalog, keep companions on the desktop, and give them useful
+or enjoyable behaviors through global plugins. AI conversation and coding-agent
+integrations are optional interfaces, not prerequisites for using a pet.
+
+V5 replaces artwork-keyed persistent ownership with companion identities. See
+[V5 implementation](/v5-implementation) for delivery passes and acceptance gates;
+not every planned v5 interaction is delivered yet.
 
 ## Runtime topology
 
-There are three runtime worlds. Keep them distinct in your head.
+There are four runtime worlds. Keep their ownership distinct.
 
 1. **The desktop app** (`apps/desktop/`) - an Electron process tree. The main
    process owns state, windows, the tray, the pet windows, the plugin runtime,
    and a **local IPC server**, plus a separate opt-in remote-control listener.
-   This is the only long-lived process; remote control is disabled by default.
+    This is the local long-lived desktop service; remote control is disabled by default.
 2. **Agent-side integrations** (`packages/*`) - short-lived code that runs
    inside or alongside a coding agent (Claude Code hooks, the MCP server,
     OpenCode plugin, Cursor config, Zed config, Devin config, Pi extension, the native OpenClaw
@@ -37,9 +40,16 @@ There are three runtime worlds. Keep them distinct in your head.
    `@open-pets/dsh` is the strict local-only v1 exception: it always uses local
    IPC and the default pet and ignores all remote configuration.
 3. **The public web origin** (`openpets.dev`, source in `web/`) - static
-   catalogs and asset hosting. The app fetches pet/plugin catalogs and downloads
-   ZIPs from here. Only the *data* side of `web/` (catalogs, ZIP hosting, pet
+   pet catalogs and asset hosting, plus older-app plugin catalog boundaries.
+   Only the *data* side of `web/` (catalogs, ZIP hosting, pet
    metadata) is in scope for these docs; the marketing site/frontend is not.
+4. **The Studio service** (`web/studio/`) - the existing Python account and pet
+   generation service also hosts a separate marketplace domain. It owns shared
+   account identity, SQLite marketplace state and immutable package/media bytes
+   on its durable volume, publishing only administrator-approved snapshots. The
+   website and current desktop consume this API; repository-generated plugin
+   catalogs are an older-app versioned-data boundary, not the new publishing
+   authority. See [Marketplace](/marketplace).
 
 ```
 coding agent  ──(hook/MCP/plugin event)──▶  @open-pets/client
@@ -47,12 +57,13 @@ coding agent  ──(hook/MCP/plugin event)──▶  @open-pets/client
                                                   ▼
                                          desktop app (main process)
                                           ├─ lease manager → pet windows
-                                          ├─ app state (JSON)
+                                          ├─ v5 companion/app state (JSON)
                                           ├─ plugin runtime + SDK bridge
                                           └─ catalog/install
                                                   │  HTTPS
                                                   ▼
-                                         openpets.dev (catalogs, ZIPs on R2)
+                                         openpets.dev (pet catalogs/ZIPs)
+                                         Studio API (reviewed plugins/ZIPs)
 ```
 
 An explicitly configured remote agent uses a separate path: private IPv4
@@ -87,7 +98,7 @@ Whisper-compatible transcription retain their distinct wire contracts.
 |---------|------|-----|
 | `@open-pets/client` | The IPC client used by runtime integrations to talk to the app | [IPC and remote control](/ipc) |
 | `@open-pets/cli` | User-facing CLI: configure agents, manage pets, run MCP, scaffold/validate plugins | [Agent integrations](/agent-integrations), [Development](/development) |
-| `@open-pets/mcp` | Stdio MCP server exposing `openpets_status` / `react` / `say` to MCP agents | [Agent integrations](/agent-integrations) |
+| `@open-pets/mcp` | Stdio MCP server by default, with optional shared loopback Streamable HTTP transport for `openpets_status` / `react` / `say` | [Agent integrations](/agent-integrations) |
 | `@open-pets/claude` | Claude Code hooks + MCP/settings/memory management | [Agent integrations](/agent-integrations) |
 | `@open-pets/opencode` | OpenCode plugin runtime + config management | [Agent integrations](/agent-integrations) |
 | `@open-pets/cursor` | Cursor MCP config + project rules management | [Agent integrations](/agent-integrations) |
@@ -97,9 +108,9 @@ Whisper-compatible transcription retain their distinct wire contracts.
 | `@open-pets/openclaw` | Native OpenClaw plugin and OpenClaw plugin lifecycle management | [Agent integrations](/agent-integrations) |
 | `@open-pets/agent-events` | Shared, validated speech pools for agent feedback | [Agent integrations](/agent-integrations) |
 | `@open-pets/dsh` | Strict local-only v1 Cordis bundle for DSH lifecycle reactions | [Agent integrations](/agent-integrations) |
-| `@open-pets/plugin-sdk` | Public SDK v3 type contract + deterministic test harness | [Plugin SDK v3](/sdk) |
+| `@open-pets/plugin-sdk` | SDK4 companion contract, npm package major 5, and deterministic harness | [Plugin SDK4](/sdk) |
 | `install-pet` | Standalone pet installer (works with or without the running app) | [Pets](/pets) |
-| `pet-format` | Tiny marker/identity type for pet packages | - |
+| `@open-pets/pet-format` | Shared pet metadata, animation, catalog and Node package-validation contracts | [Pets](/pets), [Catalogs](/catalog) |
 
 The dependency spine: every runtime integration, including `@open-pets/dsh` and
 `@open-pets/openclaw`, depends on `@open-pets/client`; `openclaw` also uses
@@ -116,9 +127,30 @@ Devin package manages config files and maps hook payloads; the CLI's
 `@open-pets/dsh` is strict local-only v1: it always uses local IPC and the
 default pet and ignores remote configuration.
 
+`@open-pets/pet-format` owns host-neutral reaction, sprite layout, animation,
+metadata, wardrobe and activity contracts, plus catalog V3 validation and
+bounded transport. Its separate Node subpaths own archive, path, file and atlas
+validation policy; image decoding is injected by the host. Desktop supplies the
+Sharp adapter in `apps/desktop/src/pet-atlas-validation.ts` and owns lifecycle,
+storage, and presentation.
+
+Motion is an explicit versioned artwork contract, not a second pet lifecycle.
+The shared `package` and Node `package-validation` subpaths dispatch before
+Classic atlas validation. Desktop owns raw semantic body intent and immutable
+installed-revision snapshots; renderer body arbitration and decoding remain
+separate from speech-bubble lifetime. See [Motion pets](/motion-pets) for the
+current implementation and acceptance boundary.
+
 ## End-to-end flows
 
 ### Host Pet Assistant loop (#138)
+
+Each companion has its own `companion:<uuid>` conversation, archive and projection.
+The host selects a bound controller while the canonical service remains shared.
+Typed and voice work capture identity before starting; late results retain their
+original identity. Primary switching cancels the old typed turn and drains voice.
+New starts are blocked during selection, and feedback from another identity is
+not displayed on the selected pet.
 
 After `PluginService.start()` resolves, the desktop constructs one canonical
 in-memory Pet Assistant service. Each turn reads the current host text-provider
@@ -254,9 +286,11 @@ in memory. Each links to the doc that details it.
   OpenClaw CLI's cold inventory and its managed install/update/enable/remove
   actions are issued through OpenClaw's plugin commands. See [Agent
   integrations](/agent-integrations).
-- **Publishing content.** Pets and plugins are packaged into versioned catalogs
-  and ZIPs, validated, and uploaded to R2 behind `openpets.dev`. See
-  [Catalogs](/catalog) and [Testing and validation](/testing-and-validation).
+- **Publishing content.** Pets use versioned catalogs and validated ZIPs on R2.
+  Plugins use the Studio marketplace API: upload, package validation, immutable
+  pending snapshot, administrator review, then publication without website
+  deployment. See [Marketplace](/marketplace), [Catalogs](/catalog) and
+  [Testing and validation](/testing-and-validation).
 
 ## Cross-cutting invariants
 
@@ -307,10 +341,10 @@ These hold everywhere; the rest of the docs assume them.
 
 ## Glossary
 
-- **Default pet** - the always-on pet shown when enabled; persistent, not
-  lease-bound.
-- **Agent pet** - a pet shown on explicit agent request, routed by a lease and
-  closed when the last lease for it is released.
+- **Primary companion** - the selected persistent companion and fallback for
+  presentation, not a separate class of native window.
+- **Agent pet** - an integration borrows an existing companion's presentation
+  and temporary visibility. Final lease release does not destroy that companion.
 - **Lease** - a short-lived (15s TTL) claim with heartbeat renewal that routes
   agent commands to a specific pet and governs agent-pet visibility. See
   [IPC and remote control](/ipc).
@@ -321,9 +355,10 @@ These hold everywhere; the rest of the docs assume them.
   to sprite animation states.
 - **Spritesheet** - the `spritesheet.webp` grid of frames a pet animates from.
 - **Codex pet** - a locally-developed pet imported from `~/.codex/pets/`.
-- **Control Center** - the React/Tailwind renderer UI (Dashboard, Pets,
-  Integrations, Plugins, Settings) opened from the tray.
-- **SDK v3 / manifestVersion 3** - the current plugin contract. See [Plugin SDK v3](/sdk)
+- **Control Center** - the React/Tailwind renderer UI (Pets, Assistant,
+  Settings, Plugins, Integrations, Teams) opened from the tray.
+- **SDK4 / manifestVersion 3** - the current plugin protocol; npm SDK package
+  major 5 and minimum app v5. See [Plugin SDK4](/sdk)
   and [Plugin platform](/plugins).
 - **Official plugins** - the reviewed companion plugin lineup and bundling
   rules. See [Official plugins](/official-plugins).

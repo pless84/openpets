@@ -10,6 +10,7 @@ import type {
   OpenPetsBubble,
   OpenPetsBubbleHandle,
   OpenPetsContext,
+  OpenPetsPetInfo,
   OpenPetsPickedFile,
   OpenPetsPluginDefinition,
   OpenPetsSessionEvent,
@@ -41,9 +42,13 @@ const plugin: OpenPetsPluginDefinition = {
   async start(ctx: OpenPetsContext) {
     await ctx.status.set({ text: "Ready", tone: "info" });
     await ctx.pet.speak("Hello!");
-    await ctx.pet.react("waving");
-    await ctx.pet.react("waving", { showMessage: false });
-    await ctx.pet.setStatusReaction("thinking");
+    const state = await ctx.pet.holdState("processing");
+    await state.release();
+    await ctx.pet.setAutomaticMovement(true);
+    await ctx.pet.setAutomaticMovement(false);
+    const companion = ctx.pets.get("fox");
+    await companion.cancelMove();
+    await companion.moveBy({ x: 1, y: 0 });
     const alert = await ctx.ui.alert({ text: "Heads up", markdown: "**Check complete**", icon: "bell", tone: "info", sound: "alert" });
     alert.onAction(() => undefined);
     await alert.acknowledge();
@@ -73,7 +78,7 @@ const plugin: OpenPetsPluginDefinition = {
       await ctx.storage.set("summaryRan", true);
     });
     ctx.events.on("pet:clicked", () => {
-      void ctx.pet.react("celebrating");
+      void ctx.pet.perform("celebrate");
     });
     ctx.storage.subscribe("lastTick", () => undefined);
     await ctx.bus.publish("sample/mood", { mood: "happy" });
@@ -106,9 +111,6 @@ assert.deepEqual(await ctx.system.metrics(), { cpuPercent: 12, memUsedPercent: 3
 await plugin.start(ctx);
 
 assert.deepEqual(calls.speak, ["Hello!", "Heads up", "Break in 5:00"]);
-assert.deepEqual(calls.react, ["waving", "waving"]);
-assert.deepEqual(calls.reactions[1]?.options, { showMessage: false });
-assert.deepEqual(calls.statusReactions, ["thinking"]);
 assert.equal(calls.status.length, 2);
 assert.ok(calls.schedules.has("tick"));
 assert.ok(calls.schedules.has("daily-summary"));
@@ -145,7 +147,6 @@ assert.equal(calls.storage.get("lastTick"), "now");
 
 // Curated events reach subscribers.
 await harness.emit("pet:clicked", { petId: "default" });
-assert.deepEqual(calls.react, ["waving", "waving", "celebrating"]);
 
 await calls.commands.get("greet")?.handler();
 assert.deepEqual(calls.speak, ["Hello!", "Heads up", "Break in 5:00", "Hi again!"]);
@@ -166,6 +167,26 @@ i18n.harness.system.set({ locale: "ja" });
 assert.equal(i18n.ctx.locale, "ja", "ctx.locale follows system.set({ locale })");
 assert.equal(i18n.ctx.t("greeting", { name: "Pet" }), "やあ Pet", "active locale catalog wins");
 assert.equal(i18n.ctx.t("absent"), "absent", "unknown key echoes even with catalogs");
+
+const pinnedPetInfo: OpenPetsPetInfo = { companionId: "fox", petId: "fox-art", name: "Fox", visible: true };
+const petsMock = createMockContext({
+  permissions: ["pets:read"],
+  initialPets: [
+    { companionId: "default", petId: "builtin", name: "Default pet", visible: true },
+    pinnedPetInfo,
+  ],
+});
+assert.deepEqual(await petsMock.ctx.pets.list(), [
+  { companionId: "default", petId: "builtin", name: "Default pet", visible: true },
+  pinnedPetInfo,
+], "the public SDK contract includes all companions");
+assert.equal(typeof petsMock.ctx.pets.get("fox").speak, "function");
+const petSnapshots: OpenPetsPetInfo[][] = [];
+petsMock.ctx.pets.onChange((pets) => petSnapshots.push(pets));
+petsMock.harness.setPets([{ companionId: "default", petId: "builtin", name: "Default pet", visible: true }]);
+assert.equal(petSnapshots.length, 1, "pet listing changes notify subscribers");
+assert.deepEqual(petSnapshots[0], [{ companionId: "default", petId: "builtin", name: "Default pet", visible: true }]);
+await petsMock.cleanup();
 
 const assistantHarness = createTestHarness({
   async start(ctx) {

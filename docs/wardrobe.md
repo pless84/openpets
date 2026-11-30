@@ -19,8 +19,8 @@ These terms are deliberate; use them in code, UI, and docs.
 |------|---------|
 | **Pet** | The installable unit. Unchanged — there is no separate "bundle" or "pack" format (Team Packs already use "pack"). |
 | **Wardrobe** | A pet's optional set of outfits plus its schedule. A pet *has* a wardrobe. |
-| **Outfit** | A complete alternate atlas for the same pet. Same layout, so every animation still works. |
-| **Default outfit** | The pet's base `spritesheetPath`. Id `default`, always present, never declared. |
+| **Outfit** | A coherent alternate appearance for the same pet: a complete Classic atlas or a Motion outfit's own animation bindings. |
+| **Default outfit** | The base artwork. Id `default`, always present, never declared as an extra outfit. |
 | **Schedule** | Ordered rules saying when to wear which outfit. The first matching rule wins. |
 | **Creator schedule** | The schedule shipped in `pet.json`. |
 | **User schedule** | The user's edited copy; replaces the creator schedule for that pet. |
@@ -32,20 +32,30 @@ These terms are deliberate; use them in code, UI, and docs.
 - **Pet context menu → Outfit**: *Automatic · {current scheduled outfit}*,
   *Default*, each outfit (checkmark on the active choice), and *Edit
   Wardrobe…*, which opens the pet's Control Center detail.
-- **Control Center → Pets → pet detail → Wardrobe**:
-  - outfit cards with animated previews; *Now* marks what the pet wears,
-    *Always* marks a fixed choice; clicking a card toggles "always wear";
-  - a status line (following the schedule vs. always wearing X) with
-    *Follow schedule*;
-  - the schedule: enable/disable, reorder, edit, delete, add rule, *Reset to
-    pet's schedule*; *Active now* marks the matching rule;
-  - *Get outfits* / *Update outfits* when the catalog has a newer wardrobe
-    package than the installed copy (see [Upgrading installed pets](#upgrading-installed-pets)).
+- **Control Center → Companions → pet page**:
+  - the **Outfit** panel: a grid of outfit previews (the default outfit first);
+    the one being worn is selected, and clicking another makes the pet always
+    wear it. The panel footer says whether the pet follows its schedule or
+    always wears one outfit, offers *Retry outfit* when a window failed to
+    switch, and *Get new outfits* when the catalog has a newer wardrobe package
+    than the installed copy (see [Upgrading installed pets](#upgrading-installed-pets));
+  - the **Outfit schedule** tab: *Always wear one outfit* vs *Follow schedule*,
+    and the rules: enable/disable, reorder, edit, delete, add rule, *Reset to
+    creator's schedule*; *Active now* marks the matching rule.
 - Pets without a wardrobe show none of this and behave exactly as before.
+
+Motion keeps the same manual choices, schedule rules and preference ownership.
+Its loading, deferred and failure states distinguish a saved request from the
+outfit actually committed in each pet window. No rendered window means no
+current wear; different committed outfits are reported per window rather than
+choosing one arbitrary result. A failed switch keeps the previous outfit, and
+an explicit retry creates a new presentation attempt without changing the
+saved preference.
 
 ## The `pet.json` contract
 
-`wardrobe` is an optional top-level field:
+The following example describes a **Classic** wardrobe. `wardrobe` is an optional
+top-level field:
 
 ```json
 {
@@ -116,6 +126,35 @@ Order is the priority model on purpose: creators put holidays first, then
 time-of-day, then broad rules, and users reorder by dragging rows. "Most
 specific wins" was rejected as harder to explain.
 
+### Motion wardrobes
+
+Motion v1 uses the same outfit identities and schedule contract, but an outfit
+contains complete semantic `bindings` rather than a `spritesheetPath`.
+`@open-pets/pet-format/motion` and `package` own these types and validation.
+Geometry, named clips and animations remain at the package root; all asset
+limits apply to the whole package, not separately to each outfit.
+
+Every outfit supplies its own neutral and both directional movement bindings.
+Optional contexts fall back to that outfit's neutral artwork. Optional events
+do not borrow the default outfit's clothes. The implicit `default` appearance
+uses the root bindings. Clothing is initially baked into clips, not composited
+as independently generated layers.
+
+Assets have one immutable snapshot identity; each window's appearance request
+has a separate presentation identity. Switching outfits within the same package
+does not copy its assets again. The renderer retains the committed canvas until
+the requested outfit's first usable frame is presented. Manual changes start
+promptly; scheduled changes prefer a suitable boundary with a bounded eligible
+wait. Dragging, plugin overrides and suspension defer the clothing commitment.
+Paused manual selection can show the new first frame without resuming playback.
+
+The main process owns requested/committed projections in
+`pet-wardrobe-render-state.ts`. The renderer body coordinator owns when the
+appearance may play; content-stage owns its DOM commitment and the player owns
+decoding. Hidden selection saves preferences immediately rather than awaiting
+an invisible renderer. Motion outfit cards decode the explicitly named outfit's
+neutral frame; they never fabricate a Classic atlas.
+
 ## Which outfit a pet wears
 
 Highest precedence first:
@@ -142,11 +181,11 @@ upgraded.
 
 | Concern | Owner |
 |---------|-------|
-| Contract, validation, resolution (pure) | `apps/desktop/src/pet-wardrobe-core.ts` |
+| Contract, validation, resolution (pure) | `packages/pet-format/src/wardrobe.ts` |
 | Render-time resolution, schedule timer, snapshot, preference updates | `apps/desktop/src/pet-wardrobe.ts` |
-| `wardrobe` in validated metadata | `codex-pets-core.ts` (`validateCodexPetMetadata`) |
-| Atlas file checks, validated read/write for installs | `pet-file-safety.ts` |
-| ZIP entry paths (`outfits/…`) | `zip-safety.ts` |
+| `wardrobe` in validated metadata | `packages/pet-format/src/metadata.ts` (`validateCodexPetMetadata`) |
+| Atlas file checks, validated read/write for installs | `packages/pet-format/src/node/atlas-validation.ts` and desktop `pet-atlas-validation.ts` Sharp adapter |
+| ZIP entry paths (`outfits/…`) | `packages/pet-format/src/node/paths.ts` |
 | Folder / ZIP / catalog installs, wardrobe upgrade | `pet-installation.ts` |
 | Codex dev imports | `codex-pets.ts` |
 | Choosing the atlas a window renders | `pet-window-render.ts` (`resolveRenderableAtlas`) |
@@ -155,7 +194,7 @@ upgraded.
 | Control Center IPC | `control-center-pet-management-ipc.ts` (`get-pet-wardrobe`, `update-pet-wardrobe`, `install-pet-wardrobe`) |
 | Outfit previews | `openpets-installed://spritesheet/{petId}/{outfitId}` in `windows.ts` |
 | Context menu | `pet-window-context-menu.ts` (`buildOutfitMenuItem`) |
-| Control Center UI | `renderer/src/pets/WardrobePanel.tsx`, `renderer/src/pets/wardrobe-state.ts` |
+| Control Center UI | `renderer/src/pets/use-pet-wardrobe.ts` (load/poll/mutate owner), `renderer/src/pets/PetDetailPage.tsx` (Outfit panel), `renderer/src/pets/OutfitSchedule.tsx`, `renderer/src/pets/wardrobe-state.ts` |
 | Deep link to a pet | `control-center-route.ts` (`{ route: "pets", petId }`) |
 
 ### Render flow
@@ -185,6 +224,10 @@ Control Center and the context menu both call `updatePetWardrobe(petId,
 patch)`: `outfit: "auto" | id` and/or `schedule: rules | null`. It validates
 against the installed wardrobe (unknown outfit or malformed rule → error),
 persists, re-renders the pet's windows, and returns the fresh snapshot.
+The Control Center panel coalesces change notifications while a wardrobe update,
+retry, or catalog installation is in flight, then refreshes after it settles.
+Earlier reads and callbacks from a replaced pet panel cannot overwrite the
+current panel or close its editor.
 
 ## Packaging and installation
 
@@ -217,8 +260,8 @@ catalog must keep serving them something they can install.
 
 | Catalog field | Contents | Who installs it |
 |---------------|----------|-----------------|
-| `zip` (unchanged) | `pet.json` **without** `wardrobe` + base atlas | Old apps; also `install-pet` CLI fallback |
-| `wardrobeZip` (new, optional) | `pet.json` with `wardrobe` + base atlas + `outfits/` | Apps with wardrobe support |
+| `zip` (unchanged) | `pet.json` **without** `wardrobe` or `activities` + base atlas | Old apps; also `install-pet` CLI fallback |
+| `wardrobeZip` (optional) | Full metadata, base atlas, declared outfits and activity strips | Supported apps, including activity-only pets |
 
 - Host rules are the same as `zip`: `https://zip.openpets.dev/pets/…`.
   Convention: `pets/{slug}/{installId}.wardrobe.zip`.
@@ -243,6 +286,13 @@ old apps — but the web pipeline sets `minOpenPetsVersion: "4.1.0"` on them to
 document the requirement (it only affects app versions that know the field,
 and all of them are 4.1 or later). It exists so the next breaking package
 change can gate cleanly.
+
+Activity packages require the publisher's explicitly configured
+`OPENPETS_ACTIVITY_MIN_APP_VERSION`, the confirmed first released desktop
+version supporting outfit activities. No version is inferred from the checkout.
+The greatest applicable requirement is published. The full content-addressed
+ZIP is retained losslessly in web Git LFS for repair; activity-only entries do
+not imply a wardrobe preview or any outfits.
 
 ### Upgrading installed pets
 
@@ -315,7 +365,7 @@ Pet Studio (`web/studio`, OpenPetsHQ/dev.openpets) builds wardrobes end to end;
   such as Pajamas, Weekend, Halloween, Winter Holidays, Summer, each with a
   suggested rule, or an existing spritesheet), *Try the schedule* (any moment,
   day and year timelines), and the schedule editor, using the same rule
-  semantics as `pet-wardrobe-core.ts`.
+   semantics as `packages/pet-format/src/wardrobe.ts`.
 - Each outfit is a child project (`outfitOf`) drawn like a pet: looks of the
   same character in the outfit (from the pet's chosen look), then every row,
   each also given the pet's own frames for that row so motion matches. Outfits
@@ -340,12 +390,8 @@ Halloween, Winter Holidays, Summer — and this schedule:
 Its source folder is the local Codex pet `hoodie-cat` (pet.json with the
 wardrobe, `outfits/`).
 
-The built-in pet ships the same wardrobe from 4.1: the atlases are bundled in
-`apps/desktop/assets/default-pet-outfits/{id}.webp` and the outfits and
-schedule are declared in `apps/desktop/src/built-in-pet.ts`
-(`builtInPetWardrobe`). It gets the Outfit menu and Wardrobe panel like any
-installed pet, and its preferences are keyed by the id `builtin`. Keep the two
-copies in step when an outfit is redrawn.
+The desktop app bundles Motion Hoodie Cat. Its Amber Raincoat outfit is
+declared in the bundled `pet.json`.
 
 ## On the website
 
@@ -354,7 +400,7 @@ Cat following its schedule), in the gallery (a *Wardrobes* tab, a spotlight,
 and an *Outfits* badge on cards with `wardrobeZip`), and on pet pages (pick an
 outfit to preview every animation in it, the schedule in words, ZIPs with and
 without outfits). Matching logic for those previews lives in
-`web/app/lib/wardrobe.js` and must stay in step with `pet-wardrobe-core.ts`.
+`web/app/lib/wardrobe.js` and must stay in step with `packages/pet-format/src/wardrobe.ts`.
 
 ## What's new in 4.1
 

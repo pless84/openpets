@@ -24,6 +24,8 @@ Docs here are the *narrative* layer on top of those maps.
   discovery, transports, the lease model, request methods, security.
 - **[pets.md](pets.md)** - the pet model end to end: spritesheets, reactions,
   reaction→animation mapping, installation, Codex pets, motion.
+- **[motion-pets.md](motion-pets.md)** - Motion package direction, current
+  contract boundary, ownership and acceptance evidence.
 - **[wardrobe.md](wardrobe.md)** - pet outfits and schedules: vocabulary,
   `pet.json` contract, resolution order, packaging, two-ZIP catalog
   distribution, old-app compatibility, and future work.
@@ -32,6 +34,9 @@ Docs here are the *narrative* layer on top of those maps.
 
 ## Product direction
 
+- **[v5.md](v5.md)** - agreed programmable desktop companion direction.
+- **[v5-implementation.md](v5-implementation.md)** - implementation boundaries,
+  safe import invariants, delivery passes and acceptance evidence.
 - **[openpets_v4.md](openpets_v4.md)** - v4 delivery direction: a conversational
   Pet Assistant that uses enabled companion-plugin capabilities through voice
   and chat.
@@ -50,13 +55,15 @@ Docs here are the *narrative* layer on top of those maps.
 
 ## Plugins & SDK
 
+- **[marketplace.md](marketplace.md)** - API-owned publishing, shared Studio
+  accounts, immutable reviewed releases, publisher/admin workflows and rollout.
 - **[plugins.md](plugins.md)** - the plugin platform: manifest schema,
   permission model, runtime, sandboxed JS host, catalog vs local install,
   packaging and publishing, troubleshooting.
 - **[official-plugins.md](official-plugins.md)** - the reviewed official and
   community plugin lineup, bundling/enabled defaults, and the companion-first
   behavior rules.
-- **[sdk.md](sdk.md)** - the public SDK v3 contract for plugin authors: the
+- **[sdk.md](sdk.md)** - the public SDK4 contract for plugin authors: the
   capability namespaces, the permission surface, and the deterministic test
   harness.
 
@@ -69,6 +76,8 @@ Docs here are the *narrative* layer on top of those maps.
 
 - **[development.md](development.md)** - DX: monorepo layout, the command
   surface, dev modes, build conventions, and the npm/desktop release flows.
+- **[windows-vm.md](windows-vm.md)** - existing Windows ARM64 Fusion VM:
+  CLI access prerequisites, verified control status and isolated test state.
 - **[testing-and-validation.md](testing-and-validation.md)** - the full quality
   gate: behavior tests, contract tests, runtime checks, plugin release
   validators (`validate-release` / `validate-live`), catalog verification, and

@@ -15,7 +15,9 @@ import {
   _setIsPetWindowDraggingForTesting,
   _setScreenForTesting,
   motionMoveTo,
+  motionSetFullscreenStatus,
   motionSetPhysics,
+  motionSetRoaming,
   motionStop,
 } from "../src/pet-motion-engine.js";
 
@@ -73,6 +75,7 @@ describe("pet motion at rest", () => {
   beforeEach(() => {
     position = { x: 100, y: floorY };
     dragging = false;
+    motionSetFullscreenStatus("clear");
   });
 
   afterEach(() => {
@@ -152,5 +155,35 @@ describe("pet motion at rest", () => {
     const elapsed = Date.now() - started;
     assert.equal(position.x, 400);
     assert.ok(elapsed < 900, `a 300 ms move took ${elapsed} ms`);
+  });
+
+  it("keeps the roaming pause in real time while resting", (context) => {
+    position = { x: 800, y: floorY };
+    context.mock.method(Math, "random", () => 0.5);
+    context.mock.timers.enable({ apis: ["setInterval"] });
+    motionSetRoaming(petId, accessor, true);
+    advance(context, 1_000);
+    const afterFirstStroll = position.x;
+    assert.notEqual(afterFirstStroll, 800, "the first stroll starts right away");
+    positionReads = 0;
+    advance(context, 3_000);
+    assert.equal(position.x, afterFirstStroll, "the pause lasts several seconds");
+    assert.ok(positionReads <= 35, `a pausing pet was polled ${positionReads} times in three seconds`);
+    advance(context, 3_500);
+    assert.notEqual(position.x, afterFirstStroll, "the next stroll must not be delayed by the resting rate");
+  });
+
+  it("resumes a fall at frame rate when fullscreen ends", (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
+    motionSetPhysics(petId, accessor, { gravity: true, bounce: 0.4 });
+    position = { x: 100, y: 100 };
+    advance(context, 100);
+    motionSetFullscreenStatus("fullscreen");
+    const pausedY = position.y;
+    advance(context, 500);
+    assert.equal(position.y, pausedY);
+    motionSetFullscreenStatus("clear");
+    advance(context, 32);
+    assert.ok(position.y > pausedY, "the fall should resume on the next frame");
   });
 });

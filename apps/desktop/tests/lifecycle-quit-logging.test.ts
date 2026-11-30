@@ -28,7 +28,7 @@ const electronMock = `data:text/javascript,${encodeURIComponent(`
   export default { app, shell: {} };
 `)}`;
 const serviceNames = [
-  "closeAllAgentPets", "destroyDefaultPet", "stopLocalIpcServer",
+  "closeAllAgentPets", "destroyDefaultPet", "cleanupAllMotionSnapshots", "stopLocalIpcServer",
   "stopRemoteControlService", "closeAllLanVisitingPets", "closeAllPinnedPets", "stopPluginService",
   "stopPetAssistantHost", "stopVoiceAssistantHost", "shutdownPluginVoice", "parseTeamEnrollmentLink",
   "findPetInstallLink", "parsePetInstallLink", "focusOpenTaskWindows", "shutdownVoiceAssistantShortcut",

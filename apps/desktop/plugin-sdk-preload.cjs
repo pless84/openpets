@@ -156,29 +156,41 @@ function wrapEventPayload(event, payload) {
   };
 }
 
-function makePetHandle(petId) {
+function makePetMovementHandle(petId) {
   return {
     id: String(petId),
-    speak: (spec) => call("pet.speak", [petId, spec]).then(makeBubbleHandle),
-    react: (reaction, options) => call("pet.react", [petId, reaction, options]),
-    setAnimation: (state) => call("pet.setAnimation", [petId, state]),
-    setScale: (scale) => call("pet.setScale", [petId, scale]),
-    setStatusReaction: (reaction) => call("pet.setStatusReaction", [petId, reaction]),
+    cancelMove: () => call("pet.cancelMove", [petId]),
     moveBy: (options) => call("pet.moveBy", [petId, options]),
     wander: (options) => call("pet.wander", [petId, options]),
     moveToHome: () => call("pet.moveToHome", [petId]),
     moveTo: (point, opts) => call("pet.moveTo", [petId, point, opts]),
+    setAutomaticMovement: (enabled) => call("pet.setAutomaticMovement", [petId, enabled]),
     followCursor: (opts) => call("pet.followCursor", [petId, opts]),
     physics: (opts) => call("pet.physics", [petId, opts]),
     onTick: (fn) => subscription("pet.onTick", "pet.offTick", [petId], fn),
     getState: () => call("pet.getState", [petId]),
-    show: () => call("pet.show", [petId]),
-    hide: () => call("pet.hide", [petId]),
-    close: () => call("pet.close", [petId]),
   };
 }
 
-const defaultPet = makePetHandle("default");
+function makePetHandle(petId) {
+  return {
+    ...makePetMovementHandle(petId),
+    speak: (spec) => call("pet.speak", [petId, spec]).then(makeBubbleHandle),
+    capabilities: () => call("pet.capabilities", [petId]),
+    perform: (action, options) => call("pet.perform", [petId, action, options]),
+    holdState: (state) => call("pet.holdState", [petId, state]).then((handle) => ({
+      companionId: handle.companionId,
+      token: handle.token,
+      update: (next) => call("pet.stateUpdate", [handle.token, next]),
+      release: () => call("pet.stateRelease", [handle.token]),
+    })),
+    setScale: (scale) => call("pet.setScale", [petId, scale]),
+    show: () => call("pet.show", [petId]),
+    hide: () => call("pet.hide", [petId]),
+  };
+}
+
+const defaultPet = makePetHandle(null);
 
 const sdk = {
   pet: defaultPet,
@@ -186,7 +198,6 @@ const sdk = {
     default: defaultPet,
     list: () => call("pets.list", []),
     get: (petId) => makePetHandle(petId),
-    spawn: (spec) => call("pets.spawn", [spec]).then((result) => makePetHandle(result && result.petHandleId)),
     onChange: (fn) => subscription("pets.onChange", "pets.offChange", [], fn),
   },
   ui: {

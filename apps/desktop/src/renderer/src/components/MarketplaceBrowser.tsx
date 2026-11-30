@@ -1,0 +1,464 @@
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import { formatMarketplaceReleaseDate } from "../../../plugin-marketplace-format.js";
+import { BadgeCheck, Check, ChevronLeft, ChevronRight, Download, ExternalLink, Heart, Puzzle, RefreshCw, Search, X } from "lucide-react";
+import { useI18n } from "../i18n.js";
+import { Select } from "../shell/page-kit.js";
+import { AccessibleDialog } from "./ui/AccessibleDialog.js";
+import { Button } from "./ui/Button.js";
+import type { MarketplacePlugin, MarketplaceDetail, MarketplacePage, MarketplaceQuery } from "../../../plugin-marketplace-types.js";
+
+export type MarketplaceBrowserApi = {
+  readonly getMarketplacePlugins: (query?: MarketplaceQuery) => Promise<MarketplacePage>;
+  readonly getMarketplacePlugin: (id: string) => Promise<MarketplaceDetail>;
+};
+
+export type MarketplaceBrowserProps = {
+  readonly installed: ReadonlyArray<{
+    readonly id: string;
+    readonly version: string;
+    readonly bundled?: boolean;
+    readonly source?: string;
+    readonly enabled?: boolean;
+  }>;
+  readonly api: MarketplaceBrowserApi;
+  readonly onInstall: (id: string) => Promise<void>;
+  readonly onUpdate: (id: string) => Promise<void>;
+  readonly onOpenExternal: (url: string) => void;
+};
+
+export function MarketplaceBrowser({
+  installed,
+  api,
+  onInstall,
+  onUpdate,
+  onOpenExternal,
+}: MarketplaceBrowserProps): React.ReactElement {
+  const { t, locale } = useI18n();
+  const categories = [
+    { id: "", label: t("marketplace.category.all") },
+    { id: "extension", label: t("marketplace.category.extension") },
+    { id: "theme", label: t("marketplace.category.theme") },
+    { id: "utility", label: t("marketplace.category.utility") },
+    { id: "companion", label: t("marketplace.category.companion") },
+  ];
+  const sorts = [
+    { id: "popular", label: t("marketplace.sort.popular") },
+    { id: "newest", label: t("marketplace.sort.newest") },
+    { id: "rating", label: t("marketplace.sort.rating") },
+    { id: "name", label: t("marketplace.sort.name") },
+  ];
+  const categoryLabel = (id: string) => categories.find((category) => category.id === id)?.label ?? id;
+  const [query, setQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("");
+  const [selectedSort, setSelectedSort] = useState<"popular" | "newest" | "rating" | "name">("popular");
+  const [offset, setOffset] = useState(0);
+  const [refreshCounter, setRefreshCounter] = useState(0);
+  const limit = 24;
+
+  const [pageData, setPageData] = useState<MarketplacePage | null>(null);
+  const [loadingList, setLoadingList] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailData, setDetailData] = useState<MarketplaceDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  const [actionInProgress, setActionInProgress] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [selectedScreenshot, setSelectedScreenshot] = useState<string | null>(null);
+
+  const fetchGenerationRef = useRef(0);
+  const detailGenerationRef = useRef(0);
+
+  const installedMap = useMemo(() => {
+    const map = new Map<string, { version: string; bundled?: boolean; source?: string; enabled?: boolean }>();
+    for (const item of installed) {
+      map.set(item.id, { version: item.version, bundled: item.bundled, source: item.source, enabled: item.enabled });
+    }
+    return map;
+  }, [installed]);
+
+  // Fetch list of plugins
+  useEffect(() => {
+    const generation = ++fetchGenerationRef.current;
+    setLoadingList(true);
+    setListError(null);
+
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.getMarketplacePlugins({
+          q: query.trim() || undefined,
+          category: selectedCategory || undefined,
+          sort: selectedSort,
+          offset,
+          limit,
+        });
+        if (generation === fetchGenerationRef.current) {
+          setPageData(result);
+          setLoadingList(false);
+        }
+      } catch (err: unknown) {
+        if (generation === fetchGenerationRef.current) {
+          setListError(err instanceof Error ? err.message : t("marketplace.error.list"));
+          setLoadingList(false);
+        }
+      }
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+      fetchGenerationRef.current++;
+    };
+  }, [query, selectedCategory, selectedSort, offset, refreshCounter, api, limit, locale]);
+
+  // Fetch detail for selected plugin
+  useEffect(() => {
+    if (!selectedId) {
+      setDetailData(null);
+      setLoadingDetail(false);
+      setDetailError(null);
+      return;
+    }
+
+    const generation = ++detailGenerationRef.current;
+    setLoadingDetail(true);
+    setDetailError(null);
+
+    api
+      .getMarketplacePlugin(selectedId)
+      .then((detail) => {
+        if (generation === detailGenerationRef.current) {
+          setDetailData(detail);
+          setLoadingDetail(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (generation === detailGenerationRef.current) {
+          setDetailError(err instanceof Error ? err.message : t("marketplace.error.detail"));
+          setLoadingDetail(false);
+        }
+      });
+
+    return () => {
+      detailGenerationRef.current++;
+    };
+  }, [selectedId, refreshCounter, api, locale]);
+
+  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setQuery(e.target.value);
+    setOffset(0);
+  };
+
+  const handleCategoryChange = (cat: string) => {
+    setSelectedCategory(cat);
+    setOffset(0);
+  };
+
+  const handleSortChange = (sort: "popular" | "newest" | "rating" | "name") => {
+    setSelectedSort(sort);
+    setOffset(0);
+  };
+
+  const handleAction = async (pluginId: string, isUpdate: boolean) => {
+    setActionInProgress(pluginId);
+    setActionError(null);
+    try {
+      if (isUpdate) {
+        await onUpdate(pluginId);
+      } else {
+        await onInstall(pluginId);
+      }
+      setRefreshCounter((c) => c + 1);
+      if (selectedId === pluginId) {
+        const generation = ++detailGenerationRef.current;
+        const fresh = await api.getMarketplacePlugin(pluginId);
+        if (generation === detailGenerationRef.current) {
+          setDetailData(fresh);
+        }
+      }
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : t("marketplace.error.action"));
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+
+  function installState(plugin: MarketplacePlugin): InstallState {
+    const record = installedMap.get(plugin.id);
+    if (!record) return { kind: "available" };
+    if (record.bundled) return { kind: "bundled" };
+    if (record.source === "local") return { kind: "local" };
+    if (record.version !== plugin.version) return { kind: "update" };
+    return { kind: "installed", version: record.version };
+  }
+
+  function renderAction(plugin: MarketplacePlugin, size: "card" | "detail") {
+    const state = installState(plugin);
+    const busy = actionInProgress === plugin.id;
+    const compact = size === "card";
+    if (state.kind === "bundled") {
+      return <span className="cc-market-state">{t(compact ? "marketplace.appManaged" : "marketplace.bundledDetail")}</span>;
+    }
+    if (state.kind === "local") {
+      return <span className="cc-market-state">{t(compact ? "marketplace.localDev" : "marketplace.localDetail")}</span>;
+    }
+    if (state.kind === "installed") {
+      return (
+        <span className="cc-market-state installed">
+          <Check aria-hidden="true" />
+          {compact ? t("marketplace.installed") : t("marketplace.installedVersion", { version: state.version })}
+        </span>
+      );
+    }
+    if (state.kind === "update") {
+      return (
+        <Button variant="secondary" size="compact" icon={<RefreshCw />} disabled={busy} onClick={() => void handleAction(plugin.id, true)}>
+          {t(busy ? "marketplace.checking" : "marketplace.checkUpdates")}
+        </Button>
+      );
+    }
+    return (
+      <Button variant={compact ? "secondary" : "primary"} size="compact" icon={<Download />} disabled={busy} onClick={() => void handleAction(plugin.id, false)}>
+        {t(busy ? "marketplace.installing" : compact ? "marketplace.install" : "marketplace.installCompatible")}
+      </Button>
+    );
+  }
+
+  return (
+    <div className="cc-market">
+      <div className="cc-gallery-toolbar">
+        <label className="cc-search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={handleSearchChange}
+            placeholder={t("cc.plugins.browse.search")}
+            aria-label={t("marketplace.search")}
+          />
+        </label>
+        <Select
+          label={t("marketplace.category.label")}
+          options={categories.map((category) => ({ value: category.id, label: category.label }))}
+          value={selectedCategory}
+          onChange={handleCategoryChange}
+        />
+        <Select
+          label={t("marketplace.sort.label")}
+          options={sorts.map((sort) => ({ value: sort.id, label: sort.label }))}
+          value={selectedSort}
+          onChange={(value) => handleSortChange(value as "popular" | "newest" | "rating" | "name")}
+        />
+        <span className="cc-spacer" />
+        <button type="button" className="cc-link-button" onClick={() => onOpenExternal("https://openpets.dev/plugins/publish")}>
+          {t("cc.plugins.browse.publish")}
+          <ExternalLink aria-hidden="true" />
+        </button>
+      </div>
+
+      {actionError && (
+        <div className="cc-notice is-error" role="alert">
+          <span>{actionError}</span>
+          <button type="button" className="cc-notice-dismiss" aria-label={t("marketplace.dismissError")} onClick={() => setActionError(null)}>×</button>
+        </div>
+      )}
+
+      {loadingList ? (
+        <div className="cc-market-grid" aria-busy="true" aria-label={t("marketplace.loadingList")}>
+          {Array.from({ length: 6 }, (_, index) => <div key={index} className="cc-market-card cc-market-skeleton" />)}
+        </div>
+      ) : listError ? (
+        <div className="cc-empty">
+          <strong>{listError}</strong>
+          <Button variant="secondary" size="compact" onClick={() => setRefreshCounter((count) => count + 1)}>{t("marketplace.retry")}</Button>
+        </div>
+      ) : !pageData || pageData.plugins.length === 0 ? (
+        <div className="cc-empty">
+          <strong>{t("marketplace.empty")}</strong>
+          <span>{t("marketplace.emptyHint")}</span>
+        </div>
+      ) : (
+        <>
+          <div className="cc-market-grid">
+            {pageData.plugins.map((plugin: MarketplacePlugin) => (
+              <article key={plugin.id} className="cc-market-card">
+                <button
+                  type="button"
+                  className="cc-market-open"
+                  aria-label={t("marketplace.openDetails", { name: plugin.name })}
+                  onClick={() => setSelectedId(plugin.id)}
+                >
+                  <span className="cc-market-head">
+                    <MarketplaceIcon url={plugin.iconUrl} />
+                    <span className="cc-market-name">
+                      <strong>{plugin.name}</strong>
+                      <small>
+                        {plugin.publisher.displayName}
+                        {plugin.publisher.publisherType === "official" && <BadgeCheck className="cc-market-official" aria-label={t("marketplace.official")} />}
+                      </small>
+                    </span>
+                  </span>
+                  <span className="cc-market-description">{plugin.description}</span>
+                </button>
+                <div className="cc-card-foot">
+                  <span className="cc-market-stats">
+                    <span title={t("marketplace.downloads")}><Download aria-hidden="true" />{plugin.downloadCount.toLocaleString(locale)}</span>
+                    <span><Heart aria-hidden="true" />{plugin.heartCount.toLocaleString(locale)}</span>
+                  </span>
+                  <span className="cc-spacer" />
+                  {renderAction(plugin, "card")}
+                </div>
+              </article>
+            ))}
+          </div>
+          {pageData.total > limit && (
+            <div className="cc-pager">
+              <Button variant="secondary" size="compact" icon={<ChevronLeft />} disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
+                {t("marketplace.previous")}
+              </Button>
+              <span className="cc-muted">
+                {t("marketplace.pagination", { start: offset + 1, end: Math.min(offset + limit, pageData.total), total: pageData.total })}
+              </span>
+              <Button variant="secondary" size="compact" icon={<ChevronRight />} iconPosition="right" disabled={offset + limit >= pageData.total} onClick={() => setOffset(offset + limit)}>
+                {t("marketplace.next")}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+
+      <AccessibleDialog
+        isOpen={selectedId !== null}
+        onClose={() => setSelectedId(null)}
+        ariaLabel={detailData?.name ?? t("marketplace.loadingDetail")}
+        className="cc-dialog cc-plugin-dialog"
+      >
+        {loadingDetail ? (
+          <p className="cc-muted">{t("marketplace.loadingDetail")}</p>
+        ) : detailError ? (
+          <div className="cc-empty">
+            <strong>{detailError}</strong>
+            <Button variant="secondary" size="compact" onClick={() => setRefreshCounter((count) => count + 1)}>{t("marketplace.retry")}</Button>
+          </div>
+        ) : detailData ? (
+          <>
+            <div className="cc-plugin-dialog-head">
+              <MarketplaceIcon url={detailData.iconUrl} large />
+              <div className="cc-plugin-dialog-title">
+                <h2>{detailData.name}</h2>
+                <p>{detailData.description}</p>
+                <span className="cc-badges">
+                  <span className="cc-badge">{t("marketplace.by", { name: detailData.publisher.displayName })}</span>
+                  {detailData.publisher.publisherType === "official" && (
+                    <span className="cc-badge cc-badge-accent"><BadgeCheck />{t("marketplace.official")}</span>
+                  )}
+                </span>
+              </div>
+              <button type="button" className="cc-icon-button" aria-label={t("marketplace.closeDetails")} onClick={() => setSelectedId(null)}>
+                <X />
+              </button>
+            </div>
+
+            <div className="cc-plugin-dialog-body">
+              <div className="cc-market-facts">
+                <div><small>{t("marketplace.category.label")}</small><strong>{categoryLabel(detailData.category)}</strong></div>
+                <div><small>{t("marketplace.downloads")}</small><strong>{detailData.downloadCount.toLocaleString(locale)}</strong></div>
+                <div>
+                  <small>{t("marketplace.rating")}</small>
+                  <strong>{detailData.ratingAverage != null ? `${detailData.ratingAverage.toFixed(1)} (${detailData.ratingCount})` : t("marketplace.noRatings")}</strong>
+                </div>
+                <div><small>{t("marketplace.license")}</small><strong>{detailData.license || t("marketplace.standard")}</strong></div>
+              </div>
+
+              {detailData.screenshots.length > 0 && (
+                <section className="cc-plugin-section">
+                  <h3>{t("marketplace.screenshots")}</h3>
+                  <div className="cc-market-shots">
+                    {detailData.screenshots.map((shot: string, index: number) => (
+                      <button
+                        type="button"
+                        key={shot}
+                        aria-label={t("marketplace.openScreenshot", { number: index + 1, name: detailData.name })}
+                        onClick={() => setSelectedScreenshot(shot)}
+                      >
+                        <img src={shot} alt="" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {selectedScreenshot && (
+                <button type="button" className="cc-market-shot-large" aria-label={t("marketplace.closeScreenshot")} onClick={() => setSelectedScreenshot(null)}>
+                  <img src={selectedScreenshot} alt={t("marketplace.enlargedScreenshot")} />
+                </button>
+              )}
+
+              {detailData.readme && (
+                <section className="cc-plugin-section">
+                  <h3>{t("marketplace.about")}</h3>
+                  <div className="cc-market-text">{detailData.readme}</div>
+                </section>
+              )}
+
+              {detailData.changelog && (
+                <section className="cc-plugin-section">
+                  <h3>{t("marketplace.changelog")}</h3>
+                  <div className="cc-market-text">{detailData.changelog}</div>
+                </section>
+              )}
+
+              {detailData.releases.length > 0 && (
+                <section className="cc-plugin-section">
+                  <h3>{t("marketplace.approvedReleases")}</h3>
+                  <div className="cc-list">
+                    {detailData.releases.map((release: MarketplaceDetail["releases"][number]) => (
+                      <div key={release.releaseId} className="cc-row">
+                        <div className="cc-row-text">
+                          <strong>v{release.version}</strong>
+                          <small>{formatMarketplaceReleaseDate(release.createdAt, locale)}</small>
+                        </div>
+                        <span className="cc-chip-static active">{t("marketplace.approved")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            <div className="cc-plugin-dialog-foot">
+              <button
+                type="button"
+                className="cc-link-button"
+                onClick={() => onOpenExternal(`https://openpets.dev/plugins/${encodeURIComponent(detailData.id)}`)}
+              >
+                {t("marketplace.projectLinks")}
+                <ExternalLink aria-hidden="true" />
+              </button>
+              <span className="cc-spacer" />
+              {renderAction(detailData, "detail")}
+            </div>
+          </>
+        ) : null}
+      </AccessibleDialog>
+    </div>
+  );
+}
+
+type InstallState =
+  | { readonly kind: "available" }
+  | { readonly kind: "bundled" }
+  | { readonly kind: "local" }
+  | { readonly kind: "update" }
+  | { readonly kind: "installed"; readonly version: string };
+
+/** The plugin's published icon, or a neutral plugin glyph when it has none. */
+function MarketplaceIcon({ url, large }: { readonly url: string | null; readonly large?: boolean }) {
+  return (
+    <span className={`cc-plugin-icon ${large ? "large" : ""}`} aria-hidden="true">
+      {url ? <img src={url} alt="" draggable={false} /> : <Puzzle />}
+    </span>
+  );
+}

@@ -1,51 +1,13 @@
 import { allowedReactions } from "./local-ipc-protocol.js";
+import type { KnownPluginRuntime, PluginIcon, PluginPermission, PluginRuntime } from "./plugin-contract-types.js";
+export type { KnownPluginRuntime, PluginIcon, PluginPermission, PluginRuntime } from "./plugin-contract-types.js";
 
 export const OPENPETS_PLUGIN_MANIFEST_FILENAME = "openpets.plugin.json";
 export const openPetsPluginManifestFilename = OPENPETS_PLUGIN_MANIFEST_FILENAME;
 
-export type PluginRuntime = "declarative";
-export type KnownPluginRuntime = PluginRuntime | "javascript";
-export type PluginPermission =
-  | "pet:speak"
-  | "pet:reaction"
-  | "pet:move"
-  | "timer"
-  | "schedule"
-  | "storage"
-  | "status"
-  | "commands"
-  | "network"
-  // SDK v3 permissions (manifestVersion 3 only)
-  | "pet:interact"
-  | "pet:pin"
-  | "pet:animate"
-  | "pet:speak:dynamic"
-  | "pet:drop"
-  | "pets:read"
-  | "pets:manage"
-  | "audio"
-  | "events"
-  | "ui:toast"
-  | "ui:panel"
-  | "ui:delivery"
-  | "ui:session"
-  | "notify"
-  | "bus"
-  | "ai"
-  | "secrets"
-  | "voice:speak"
-  | "voice:listen"
-  | "auth"
-  | "files"
-  | "system:openExternal"
-  | "system:metrics"
-  | "clipboard"
-  | "network:write"
-  | "network:local";
 export type PluginJavascriptPermission = Exclude<PluginPermission, "timer">;
 /** Permissions flagged sensitive in the UI (louder consent, global toggles). */
 export const sensitivePluginPermissions: ReadonlySet<PluginPermission> = new Set(["voice:listen", "clipboard", "pet:speak:dynamic", "network:local", "network:write"]);
-export type PluginIcon = "plugin" | "bell" | "timer" | "github" | "heart" | "sparkles" | "coffee" | "focus" | "droplet";
 export type PluginConfigFieldType = "text" | "textarea" | "number" | "boolean" | "select" | "time" | "date" | "multiSelect" | "list" | "secret" | "sound";
 
 /** Asset kinds a v3 plugin can declare and bundle. */
@@ -95,6 +57,9 @@ export type OpenPetsJavascriptPluginManifest = {
   version: string;
   runtime: "javascript";
   sdkVersion: string;
+  /** Optional inclusive OpenPets application-version bounds (v3 only). */
+  minOpenPetsVersion?: string;
+  maxOpenPetsVersion?: string;
   entry: string;
   icon?: PluginIcon;
   permissions: PluginJavascriptPermission[];
@@ -121,7 +86,7 @@ export type PluginManifestValidationResult =
 // "$schema" is tolerated everywhere so manifests can opt into editor validation.
 const topLevelFields = new Set(["$schema", "manifestVersion", "id", "name", "description", "version", "runtime", "icon", "permissions", "configSchema", "triggers"]);
 const jsTopLevelFields = new Set(["$schema", "manifestVersion", "id", "name", "description", "version", "runtime", "sdkVersion", "entry", "icon", "permissions", "network", "configSchema"]);
-const jsV3TopLevelFields = new Set([...jsTopLevelFields, "assets", "panels"]);
+const jsV3TopLevelFields = new Set([...jsTopLevelFields, "assets", "panels", "minOpenPetsVersion", "maxOpenPetsVersion"]);
 const configFieldFields = new Set(["type", "label", "description", "default", "options", "presentation", "min", "max", "step", "maxLength", "maxItems", "itemSchema"]);
 const configOptionFields = new Set(["label", "value", "previewSprite"]);
 const triggerFields = new Set(["on", "everyMinutes", "actions"]);
@@ -182,6 +147,7 @@ export const pluginAssetMaxBytes: Record<PluginAssetKind, number> = {
 };
 export const pluginPanelMaxBytes = 1024 * 1024;
 const assetNamePattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const semanticVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export function canonicalizePluginPermissions(value: unknown): PluginPermission[] {
   if (!Array.isArray(value)) throw new Error("Plugin permissions must be an array.");
@@ -207,7 +173,7 @@ export function validatePluginManifest(input: unknown): PluginManifestValidation
   validateString(input.id, "$.id", "id", errors, /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/);
   validateString(input.name, "$.name", "name", errors);
   if (input.description !== undefined) validateString(input.description, "$.description", "description", errors);
-  validateString(input.version, "$.version", "version", errors, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
+  validateString(input.version, "$.version", "version", errors, semanticVersionPattern);
   validatePluginIcon(input.icon, errors);
 
   if (input.runtime === "javascript") {
@@ -230,24 +196,107 @@ function validateJavascriptPluginManifest(input: Record<string, unknown>, manife
   validateString(input.id, "$.id", "id", errors, /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/);
   validateString(input.name, "$.name", "name", errors);
   if (input.description !== undefined) validateString(input.description, "$.description", "description", errors);
-  validateString(input.version, "$.version", "version", errors, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
+  validateString(input.version, "$.version", "version", errors, semanticVersionPattern);
   validatePluginIcon(input.icon, errors);
   if (input.runtime !== "javascript") addError(errors, "$.runtime", "invalid_runtime", `manifestVersion ${manifestVersion} runtime must be "javascript".`);
-  validateString(input.sdkVersion, "$.sdkVersion", "sdkVersion", errors, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-  if (manifestVersion === 3 && typeof input.sdkVersion === "string" && !input.sdkVersion.startsWith("3.")) {
-    addError(errors, "$.sdkVersion", "invalid_sdk_version", "manifestVersion 3 requires sdkVersion 3.x.y.");
-  }
+  validateString(input.sdkVersion, "$.sdkVersion", "sdkVersion", errors, semanticVersionPattern);
   validateEntryPath(input.entry, errors);
   validateJavascriptPermissions(input.permissions, manifestVersion, errors);
   validateConfigSchema(input.configSchema, errors, manifestVersion);
   validateNetwork(input.network, input.permissions, errors);
   if (manifestVersion === 3) {
+    validateAppVersionBounds(input, errors);
     validateAssets(input.assets, errors);
     validateSpriteGridPreviews(input.configSchema, input.assets, errors);
     validatePanels(input.panels, errors);
   }
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, manifest: input as OpenPetsPluginManifest, errors: [] };
+}
+
+/** Current runtime policy, separate from schema validation so old packages remain inspectable. */
+export function pluginCompatibilityReason(
+  plugin: { readonly runtime: string; readonly manifestVersion?: number; readonly sdkVersion?: string; readonly minOpenPetsVersion?: string; readonly maxOpenPetsVersion?: string },
+  appVersion: string,
+): string | undefined {
+  if (plugin.runtime !== "javascript" || (plugin.manifestVersion !== undefined && plugin.manifestVersion !== 3)
+      || !plugin.sdkVersion || !semanticVersionPattern.test(plugin.sdkVersion) || !plugin.sdkVersion.startsWith("4.")) {
+    return "Plugin requires the OpenPets SDK protocol 4 JavaScript runtime.";
+  }
+  const min = plugin.minOpenPetsVersion;
+  const max = plugin.maxOpenPetsVersion;
+  const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  if (!min || !stable.test(min) || comparePluginVersions(min, "5.0.0") < 0
+      || (max !== undefined && (!stable.test(max) || comparePluginVersions(max, min) < 0))) {
+    return "Plugin requires a valid minimum OpenPets version of at least 5.0.0.";
+  }
+  if (!semanticVersionPattern.test(appVersion)) {
+    return "The OpenPets application version is invalid.";
+  }
+  const prereleaseFloor = min === "5.0.0" && /^5\.0\.0-/.test(appVersion);
+  if ((!prereleaseFloor && comparePluginVersions(appVersion, min) < 0)
+      || (max !== undefined && comparePluginVersions(appVersion, max) > 0)) {
+    return "Plugin is incompatible with this OpenPets version.";
+  }
+  return undefined;
+}
+
+/** SemVer precedence, including prereleases; build metadata does not affect ordering. */
+export function comparePluginVersions(a: string, b: string): number {
+  const splitVersion = (version: string): [string, string | undefined] => {
+    const withoutBuild = version.split("+")[0];
+    const separator = withoutBuild.indexOf("-");
+    return separator < 0 ? [withoutBuild, undefined] : [withoutBuild.slice(0, separator), withoutBuild.slice(separator + 1)];
+  };
+  const [leftCore, leftPre] = splitVersion(a);
+  const [rightCore, rightPre] = splitVersion(b);
+  const compareNumeric = (left: string, right: string): number =>
+    left.length === right.length ? (left === right ? 0 : left > right ? 1 : -1) : left.length > right.length ? 1 : -1;
+  const leftParts = leftCore.split(".");
+  const rightParts = rightCore.split(".");
+  for (let i = 0; i < 3; i += 1) {
+    const result = compareNumeric(leftParts[i], rightParts[i]);
+    if (result) return result;
+  }
+  if (leftPre === undefined || rightPre === undefined) return leftPre === rightPre ? 0 : leftPre === undefined ? 1 : -1;
+  const leftIds = leftPre.split(".");
+  const rightIds = rightPre.split(".");
+  for (let i = 0; i < Math.max(leftIds.length, rightIds.length); i += 1) {
+    const left = leftIds[i];
+    const right = rightIds[i];
+    if (left === undefined || right === undefined) return left === right ? 0 : left === undefined ? -1 : 1;
+    if (left === right) continue;
+    const leftNumeric = /^\d+$/.test(left);
+    const rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) return compareNumeric(left, right);
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    return left > right ? 1 : -1;
+  }
+  return 0;
+}
+
+function validateAppVersionBounds(input: Record<string, unknown>, errors: PluginManifestValidationError[]): void {
+  const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  const minimum = input.minOpenPetsVersion;
+  const maximum = input.maxOpenPetsVersion;
+  for (const [field, value] of [["minOpenPetsVersion", minimum], ["maxOpenPetsVersion", maximum]] as const) {
+    if (value === undefined) continue;
+    if (typeof value !== "string" || value.length > 80 || !stableVersion.test(value)) {
+      addError(errors, `$.${field}`, "invalid_format", `${field} must be a canonical stable version.`);
+    }
+  }
+  if (typeof minimum !== "string" || typeof maximum !== "string" || minimum.length > 80 || maximum.length > 80 || !stableVersion.test(minimum) || !stableVersion.test(maximum)) return;
+  const lower = minimum.split(".");
+  const upper = maximum.split(".");
+  for (let index = 0; index < 3; index += 1) {
+    const left = lower[index];
+    const right = upper[index];
+    if (left === right) continue;
+    if (left.length > right.length || (left.length === right.length && left > right)) {
+      addError(errors, "$.maxOpenPetsVersion", "invalid_range", "maxOpenPetsVersion must not be less than minOpenPetsVersion.");
+    }
+    break;
+  }
 }
 
 function validateSpriteGridPreviews(schema: unknown, assets: unknown, errors: PluginManifestValidationError[]): void {

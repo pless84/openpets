@@ -4,8 +4,9 @@ import type { Point } from "./display.js";
 import { debug } from "./logger.js";
 import { canForwardMouseEvents as platformCanForwardMouseEvents, shouldWatchForwardedMouseEvents } from "./mouse-forwarding.js";
 import { trackPetSpriteBytesWebContents } from "./pet-sprite-bytes.js";
-import { createVelocityTracker } from "./pet-throw-core.js";
+import { createVelocityTracker, resolveDragThrowVelocity } from "./pet-throw-core.js";
 import { cancelPetThrow, startPetThrow, type PetThrowPhysics } from "./pet-throw.js";
+import { motionCancelMoveForDrag } from "./pet-motion-engine.js";
 import { resetPetGazeWindow, setPetGazeDragging, setPetGazeRendererReady, suspendPetGazeForMovement } from "./pet-window-gaze.js";
 import type { PetWindowInteractionHooks, PetWindowSpeechCompletion } from "./pet-window-types.js";
 import { finishPetActivitySpeech, interruptPetActivity, setPetActivityDragging } from "./pet-activities.js";
@@ -14,11 +15,18 @@ export interface PetWindowInteractionDependencies {
   readonly useWaylandNativeDrag: boolean;
   readonly readWindowPosition: (window: BrowserWindow) => Point;
   readonly getThrowPhysics: () => PetThrowPhysics;
+  readonly onDragChanged?: (dragging: boolean) => void;
 }
 
 const petMouseInteropRecovery = new WeakMap<BrowserWindow, (reason: string) => void>();
 const petWindowDragging = new WeakMap<BrowserWindow, boolean>();
 const petWindowSpeechCompletionListeners = new Set<(completion: PetWindowSpeechCompletion) => void>();
+const petWindowSpeechStartListeners = new Set<(event: { window: BrowserWindow; requestId: string; kind: "system" }) => void>();
+
+export function subscribePetWindowSpeechStart(listener: (event: { window: BrowserWindow; requestId: string; kind: "system" }) => void): () => void {
+  petWindowSpeechStartListeners.add(listener);
+  return () => { petWindowSpeechStartListeners.delete(listener); };
+}
 
 export function subscribePetWindowSpeechCompletion(listener: (completion: PetWindowSpeechCompletion) => void): () => void {
   petWindowSpeechCompletionListeners.add(listener);
@@ -66,6 +74,7 @@ export function installPetWindowInteraction(
     readonly startWindowY: number;
     readonly width: number;
     readonly height: number;
+    readonly interruptedMotion: boolean;
   } | null = null;
   const velocityTracker = createVelocityTracker();
   let rendererReady = false;
@@ -275,7 +284,9 @@ export function installPetWindowInteraction(
   const handleDragStart = (event: IpcMainEvent, point: unknown): void => {
     if (!isFromWindow(event) || !isScreenPoint(point) || window.isDestroyed()) return;
 
+    const interruptedMotion = motionCancelMoveForDrag(window);
     setPetActivityDragging(window, true);
+    dependencies.onDragChanged?.(true);
     setPetGazeDragging(window, true);
     suspendPetGazeForMovement(window);
     if (useWaylandNativeDrag) {
@@ -293,11 +304,12 @@ export function installPetWindowInteraction(
       startWindowY: startBounds.y,
       width: startBounds.width,
       height: startBounds.height,
+      interruptedMotion,
     };
     // Seed the tracker so even a single fast move event after the press yields a release velocity.
     velocityTracker.addSample(Date.now(), startBounds.x, startBounds.y);
     petWindowDragging.set(window, true);
-    debug("pet.window", "drag start", { windowId, point, startBounds });
+    debug("pet.window", "drag start", { windowId, point, startBounds, interruptedMotion });
     clearForwardingWatch();
     setPassthrough(false);
     onPetEvent?.("pet:dragStart", {});
@@ -322,6 +334,7 @@ export function installPetWindowInteraction(
     if (!isFromWindow(event)) return;
 
     setPetActivityDragging(window, false);
+    dependencies.onDragChanged?.(false);
     setPetGazeDragging(window, false);
     suspendPetGazeForMovement(window);
     if (useWaylandNativeDrag) {
@@ -333,10 +346,12 @@ export function installPetWindowInteraction(
     const wasDragging = releasedDrag !== null;
     dragging = null;
     petWindowDragging.set(window, false);
-    const throwVelocity = velocityTracker.release(Date.now());
+    const throwVelocity = resolveDragThrowVelocity(velocityTracker.release(Date.now()), releasedDrag?.interruptedMotion ?? false);
     velocityTracker.reset();
-    if (releasedDrag && throwVelocity && !window.isDestroyed()) {
+    if (releasedDrag && !releasedDrag.interruptedMotion && throwVelocity && !window.isDestroyed()) {
       startPetThrow(window, { width: releasedDrag.width, height: releasedDrag.height }, throwVelocity, getThrowPhysics());
+    } else if (releasedDrag?.interruptedMotion && throwVelocity) {
+      debug("pet.window", "throw suppressed after drag interrupted active motion", { windowId, throwVelocity });
     }
     debug("pet.window", "drag end", {
       windowId,
@@ -408,8 +423,20 @@ export function installPetWindowInteraction(
     }
   };
 
+  const handleSpeechStart = (event: IpcMainEvent, payload: unknown): void => {
+    if (!isFromWindow(event) || !isRecord(payload) || typeof payload.requestId !== "string" || !payload.requestId || payload.kind !== "system") return;
+    for (const listener of [...petWindowSpeechStartListeners]) {
+      try {
+        listener({ window, requestId: payload.requestId, kind: "system" });
+      } catch {
+        // Observers cannot affect pet-window cleanup.
+      }
+    }
+  };
+
   const resetForNavigation = (): void => {
     dragging = null;
+    dependencies.onDragChanged?.(false);
     petWindowDragging.set(window, false);
     rendererReady = false;
     lastInteractive = false;
@@ -433,6 +460,7 @@ export function installPetWindowInteraction(
 
   const handleLoadFailure = (): void => {
     dragging = null;
+    dependencies.onDragChanged?.(false);
     lastInteractive = false;
     resetPetGazeWindow(window);
     debug("pet.window", "load failure rearm passthrough", { windowId });
@@ -453,6 +481,7 @@ export function installPetWindowInteraction(
     ipcMain.off("openpets:bubble-submit", handleBubbleSubmit);
     ipcMain.off("openpets:pet-event", handlePetEvent);
     ipcMain.off("openpets:tts-speech-finished", handleSpeechCompletion);
+    ipcMain.off("openpets:tts-speech-started", handleSpeechStart);
     clearRearmTimers();
     clearForwardingWatch();
     petMouseInteropRecovery.delete(window);
@@ -480,6 +509,7 @@ export function installPetWindowInteraction(
   ipcMain.on("openpets:bubble-submit", handleBubbleSubmit);
   ipcMain.on("openpets:pet-event", handlePetEvent);
   ipcMain.on("openpets:tts-speech-finished", handleSpeechCompletion);
+  ipcMain.on("openpets:tts-speech-started", handleSpeechStart);
   webContents.on("did-start-navigation", resetForNavigation);
   webContents.on("did-start-loading", resetForNavigation);
   webContents.on("did-finish-load", rearmAfterLoad);

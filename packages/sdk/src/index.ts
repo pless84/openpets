@@ -26,6 +26,21 @@
  * @packageDocumentation
  */
 
+export type {
+  CompanionActionId,
+  CompanionActionOptions,
+  CompanionActionResult,
+  CompanionActionStatus,
+  CompanionCapabilities,
+  CompanionCoreActionId,
+  CompanionMovementCapabilities,
+  CompanionPresentationApi,
+  CompanionState,
+  CompanionStateHandle,
+} from "./companion.js";
+export { isCompanionActionId } from "./companion.js";
+import type { CompanionPresentationApi } from "./companion.js";
+
 /** Capabilities a plugin can request in its manifest's `permissions` array. */
 export type OpenPetsPermission =
   // v2 permissions (unchanged)
@@ -64,25 +79,6 @@ export type OpenPetsPermission =
   | "clipboard"
   | "network:write"
   | "network:local";
-
-/**
- * Reaction name passed to {@link OpenPetsPetHandle.react}. Common values are
- * listed for autocomplete; any string the host accepts is allowed.
- */
-export type OpenPetsReaction =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "editing"
-  | "running"
-  | "testing"
-  | "waiting"
-  | "waving"
-  | "success"
-  | "error"
-  | "celebrating"
-  // eslint-disable-next-line @typescript-eslint/ban-types
-  | (string & {});
 
 /** Tone shown alongside a plugin's status line or bubble. */
 export type OpenPetsStatusTone = "info" | "success" | "warning" | "error";
@@ -275,7 +271,7 @@ export interface OpenPetsPanelHandle {
   hide(): Promise<void>;
   /** Host -> panel. Payload must be clone-safe data. */
   postMessage(msg: unknown): Promise<void>;
-  /** Panel -> plugin, clone-safe. */
+  /** Panel -> plugin, clone-safe. Messages received before registration are buffered in order. */
   onMessage(handler: (msg: unknown) => void): void;
   close(): Promise<void>;
 }
@@ -875,13 +871,16 @@ export interface OpenPetsDropEvent {
 export interface OpenPetsEventPayloads {
   "pet:clicked": { petId: string };
   "pet:doubleClicked": { petId: string };
+  /** petId is the companion UUID, not its catalog artwork ID. */
   "pet:dragStart": { petId: string };
+  /** petId is the companion UUID, not its catalog artwork ID. */
   "pet:dragEnd": { petId: string };
   "pet:hover": { petId: string };
   "pet:drop": OpenPetsDropEvent;
   "idle:enter": { idleSeconds: number };
   "idle:exit": { idleSeconds: number };
-  "agent:activity": { kind: string; reaction?: string; active: boolean; petId: string };
+  /** petId is the companion UUID; it is absent when the host cannot resolve a companion. */
+  "agent:activity": { kind: string; reaction?: string; active: boolean; petId?: string };
   "config:changed": Record<string, unknown>;
   "screen:locked": Record<string, never>;
   "screen:unlocked": Record<string, never>;
@@ -923,45 +922,30 @@ export interface OpenPetsWanderOptions {
   durationMs?: number;
 }
 
-/** Beyond named reactions: a bundled spritesheet animation (§5). */
-export type OpenPetsAnimationState =
-  | OpenPetsReaction
-  | { sprite: OpenPetsAssetRef; loop?: boolean; fps?: number };
-
 /** Self-perception snapshot returned by {@link OpenPetsPetHandle.getState}. */
 export interface OpenPetsPetState {
   position: OpenPetsPoint;
   bounds: OpenPetsRect;
-  currentAnimation: string;
   visible: boolean;
   dragging: boolean;
 }
 
 export interface OpenPetsPetInfo {
-  id: string;
+  companionId: string;
+  petId: string;
   name: string;
-  kind: "default" | "agent" | "plugin";
   visible: boolean;
 }
 
-export interface OpenPetsReactOptions {
-  /** Set false to animate without showing the built-in reaction/status message. */
-  showMessage?: boolean;
-}
-
 /** Addressable handle to a single pet. */
-export interface OpenPetsPetHandle {
+export interface OpenPetsPetHandle extends CompanionPresentationApi {
   readonly id: string;
   /** Requires `pet:speak`. Accepts plain text or a full bubble descriptor. */
   speak(spec: string | OpenPetsBubble): Promise<OpenPetsBubbleHandle>;
-  /** Requires `pet:reaction`. */
-  react(reaction: OpenPetsReaction, options?: OpenPetsReactOptions): Promise<void>;
-  /** Requires `pet:animate` for sprite states; named reactions need `pet:reaction`. */
-  setAnimation(state: OpenPetsAnimationState): Promise<void>;
   /** Bounded by the host (0.5–2). Requires `pet:animate`. */
   setScale(scale: number): Promise<void>;
-  /** Show a status reaction (or clear with null). Requires `pet:reaction`. */
-  setStatusReaction(reaction: OpenPetsReaction | null): Promise<void>;
+  /** Cancel this plugin generation's interpolation on this companion, never a newer owner's move. Continuous physics is preserved. Requires `pet:move`. */
+  cancelMove(): Promise<void>;
   /** Requires `pet:move`. Movement is bounded to the work area. */
   moveBy(options: OpenPetsMoveByOptions): Promise<void>;
   /** Requires `pet:move`. */
@@ -970,6 +954,12 @@ export interface OpenPetsPetHandle {
   moveToHome(): Promise<void>;
   /** Animated absolute move. Requires `pet:move`. */
   moveTo(point: OpenPetsPoint, opts?: { durationMs?: number; easing?: string }): Promise<void>;
+  /**
+   * Mark ongoing automated movement owned by this plugin, including idle gaps
+   * between steps. While active, dragging repositions the pet without launching
+   * throw physics. The host clears this when the plugin stops. Requires `pet:move`.
+   */
+  setAutomaticMovement(enabled: boolean): Promise<void>;
   /** Continuous cursor following with lag. Requires `pet:move`. */
   followCursor(opts?: { enabled: boolean; lag?: number }): Promise<void>;
   /** Lightweight physics (gravity/bounce). Requires `pet:move`. */
@@ -986,23 +976,15 @@ export interface OpenPetsPetHandle {
   show(): Promise<void>;
   /** Requires `pets:manage`. */
   hide(): Promise<void>;
-  /** Close an ephemeral/spawned pet. Requires `pets:manage`. */
-  close(): Promise<void>;
 }
 
-/** Multi-pet registry: list, target, spawn. */
+/** Multi-companion registry. */
 export interface OpenPetsPetsApi {
   readonly default: OpenPetsPetHandle;
   /** Requires `pets:read`. */
   list(): Promise<OpenPetsPetInfo[]>;
-  get(petId: string): OpenPetsPetHandle;
-  /** Spawn an ephemeral pet window. Requires `pets:manage`. */
-  spawn(spec: {
-    petId: string;
-    name?: string;
-    position?: OpenPetsPoint;
-    ephemeral?: boolean;
-  }): Promise<OpenPetsPetHandle>;
+  /** Get a full handle pinned to a companion identity. */
+  get(companionId: string): OpenPetsPetHandle;
   /** Requires `pets:read`. Returns an unsubscribe function. */
   onChange(handler: (pets: OpenPetsPetInfo[]) => void): () => void;
 }
@@ -1527,12 +1509,6 @@ export type OpenPetsConfigFieldType =
   | "sound"
   /** Masked input, encrypted at rest, never logged or echoed (v3). */
   | "secret";
-
-/** v2 alias: the old flat pet namespace shape. */
-export type OpenPetsPetApi = Pick<
-  OpenPetsPetHandle,
-  "speak" | "react" | "moveBy" | "wander" | "moveToHome"
->;
 
 declare global {
   /**
