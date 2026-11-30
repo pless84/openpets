@@ -13,6 +13,7 @@ import { OPENPETS_PLUGIN_MANIFEST_FILENAME, type OpenPetsPluginManifest, type Pl
 import { ensureLoaded as ensurePluginLocales, resolvePluginText } from "./plugin-i18n.js";
 import { downloadCatalogPluginZip, installCatalogPluginPackage, readCatalogPluginManifestFromZip, resolveSafePluginInstallDir } from "./plugin-package.js";
 import type { PluginPetApi } from "./plugin-pet-api.js";
+import { throttleRepeatedPluginFailures } from "./plugin-failure-throttle-core.js";
 import { JsonPluginStorageStore, type PluginCommand, type PluginHostCapabilities, type PluginLogLevel, type PluginStatus } from "./plugin-sdk-bridge.js";
 import type { PluginAssistantCapability, PluginAssistantCapabilityExecutionOutcome, PluginAssistantCapabilityHandle } from "./plugin-sdk-assistant.js";
 import { PluginRuntime, type PluginRuntimeOptions, type PluginRuntimeScheduler } from "./plugin-runtime.js";
@@ -140,7 +141,7 @@ export class PluginService {
       this.runtime = options.runtime;
     } else {
       if (!options.petApi) throw new Error("Plugin service requires petApi when runtime is not provided.");
-      this.runtime = new PluginRuntime({ stateStore: this.stateStore, petApi: options.petApi, scheduler: options.scheduler, allowedPluginRoots: this.allowedPluginRoots, maxManifestBytes: options.maxManifestBytes, jsHost: options.jsHost, storageStore: options.userDataPath ? new JsonPluginStorageStore(join(options.userDataPath, "plugin-storage")) : undefined, logger: options.runtimeLogger, capabilities: options.capabilities, onPluginRuntimeError: options.onPluginRuntimeError });
+      this.runtime = new PluginRuntime({ stateStore: this.stateStore, petApi: options.petApi, scheduler: options.scheduler, allowedPluginRoots: this.allowedPluginRoots, maxManifestBytes: options.maxManifestBytes, jsHost: options.jsHost, storageStore: options.userDataPath ? new JsonPluginStorageStore(join(options.userDataPath, "plugin-storage")) : undefined, logger: options.runtimeLogger && throttleRepeatedPluginFailures(options.runtimeLogger), capabilities: options.capabilities, onPluginRuntimeError: options.onPluginRuntimeError });
     }
     this.#maxManifestBytes = options.maxManifestBytes;
   }

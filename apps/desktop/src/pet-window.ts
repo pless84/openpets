@@ -595,7 +595,6 @@ function tryUpdateLoadedPetContent(window: BrowserWindow, render: PetContentRend
   const url = window.webContents.getURL();
   if (!isAllowedPetDocumentUrl(url)) return false;
   updatePetGazeConfiguration(window, render, render.flipped);
-  debug("pet.window", "content update in place", { windowId: window.id, name, sequence, reactionState: render.reactionState });
   window.webContents.send("openpets:pet-content-state", {
     bodyHtml: render.bodyHtml,
     displayName: render.displayName,
