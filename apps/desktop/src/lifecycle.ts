@@ -1,7 +1,7 @@
 import { app } from "electron";
 import { closeAllAgentPets } from "./agent-pet-controller.js";
 import { destroyDefaultPet } from "./default-pet-controller.js";
-import { info } from "./logger.js";
+import { drainLogs, info } from "./logger.js";
 import { stopLocalIpcServer } from "./local-ipc.js";
 import { stopRemoteControlService } from "./remote-control-service.js";
 import { closeAllLanVisitingPets } from "./lan-pet-controller.js";
@@ -19,6 +19,7 @@ let intentionalQuit = false;
 let cleanupStarted = false;
 let cleanupFinished = false;
 let hardExitTimer: NodeJS.Timeout | null = null;
+const forcedExitDrainMs = 250;
 
 export type AppLifecycleOptions = {
   readonly onTeamEnrollmentLink?: (link: TeamEnrollmentLink) => void;
@@ -93,6 +94,7 @@ export function installAppLifecycle(options: AppLifecycleOptions = {}): void {
       closeAllAgentPets();
       closeAllPinnedPets();
       destroyDefaultPet();
+      await drainLogs();
       cleanupFinished = true;
       app.quit();
     })();
@@ -110,7 +112,10 @@ function scheduleHardExitFallback(reason: string): void {
   if (hardExitTimer) return;
   hardExitTimer = setTimeout(() => {
     info("app", "hard exit fallback", { reason });
-    app.exit(0);
+    // A stuck disk must not keep the app alive, so the exit does not depend on the drain.
+    const exit = () => app.exit(0);
+    setTimeout(exit, forcedExitDrainMs);
+    void drainLogs().then(exit);
   }, 2_000);
   hardExitTimer.unref?.();
 }
