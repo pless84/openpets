@@ -115,7 +115,7 @@ const handleRawRequest = createLocalIpcRequestHandler({
   broadcastLanPetActivity,
   recordOpenPetsActivity,
   debug: (message, fields) => debug("ipc", message, fields),
-  logError: (error, requestId) => logError("ipc", "request failed", error instanceof Error ? error : { requestId, error }),
+  logError: (error, requestId) => logError("ipc", "request failed", error instanceof Error ? error : { error }, { requestId }),
 });
 
 export async function startLocalIpcServer(): Promise<void> {
@@ -218,8 +218,6 @@ function handleSocket(socket: net.Socket, token: string, endpointConfig: IpcEndp
     socket.destroy();
     return;
   }
-
-  debug("ipc", "socket accepted", { endpointKind: bindEndpoint.kind, remoteAddress: socket.remoteAddress });
 
   socket.setEncoding("utf8");
   socket.setTimeout(3_000, () => socket.destroy());
