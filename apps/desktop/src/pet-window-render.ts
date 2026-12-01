@@ -28,7 +28,7 @@ import type { ActiveBubble } from "./plugin-bubble-arbiter.js";
 import type { PluginBubbleIndicator, PluginCommandForm, PluginBubbleHud, PluginBubbleHudItem } from "./plugin-sdk-bridge.js";
 import { getConfiguredSpriteCacheKey, getConfiguredSpriteStates, resolveEffectiveSpriteState, resolveReactionSpriteState, type UniversalSpriteState } from "@open-pets/pet-format/animation";
 import { createPetWindowCss, createInstalledSpriteStateCss, escapeCssUrl } from "./pet-window-styles.js";
-import { getPetWindowPinnedLift, getPetWindowSpriteBottomInset, petBottom, petWindowHitPadding } from "./pet-window-shape.js";
+import { calculatePinnedBubbleLayout, getPetWindowSpriteBottomInset, petBottom, petWindowHitPadding } from "./pet-window-shape.js";
 import { defaultPetWindowSize } from "./display.js";
 import type { PetContentRender, PetPluginBubbles, PetStatusBadgeReaction, PetTransientDisplay } from "./pet-window-types.js";
 import { resolvePetActivityAnimation } from "@open-pets/pet-format/activities";
@@ -149,12 +149,13 @@ export async function createInstalledPetRender(
     const hudScale = preferences.hudScale as HudScaleValue;
     const voiceActive = petRole === "default" && display?.suppressReactionMessage === true;
     const flipped = isPetFlippedHorizontally(petId);
+    const pinned = calculatePinnedBubbleLayout(pluginBubbles?.pinned?.bubble, hudScale, motionPetHitPadding, geometry.height / geometry.pixelsPerUnit * scale);
     const layoutInput = {
       geometry,
       requestedScale: scale,
       windowWidth: defaultPetWindowSize.width,
       windowHeight: defaultPetWindowSize.height,
-      hitboxBottomInset: Math.max(0, petBottom - petWindowHitPadding) + getPetWindowPinnedLift(hasPinned, hudScale),
+      hitboxBottomInset: Math.max(0, petBottom - petWindowHitPadding) + pinned.lift,
       hitPadding: motionPetHitPadding,
       flipped,
     };
@@ -162,8 +163,8 @@ export async function createInstalledPetRender(
     return { ...createInstalledMotionRender({
       motion, outfitId, displayName, assetName: assetDisplayName, bodyHtml, layoutInput,
       reactionState: getEffectiveReactionSpriteState(display?.reaction, badge),
-      paused, scale, hudScale, motionSpeed: preferences.motionPlaybackSpeed, gazeSpriteBottomInset: getPetWindowSpriteBottomInset(hasPinned, hudScale), flipped,
-      cacheKey: `${cachePrefix}:motion:${paused}:${scale}:${hudScale}:speed${preferences.motionPlaybackSpeed}:${preferences.bubbleScale}:${preferences.bubbleTheme}:${petButtonsCacheToken()}:${getActiveLocale()}:${flipped}:${geometry.width}:${geometry.height}:${geometry.pixelsPerUnit}:${geometry.footAnchor.x}:${geometry.footAnchor.y}`,
+      paused, scale, hudScale, motionSpeed: preferences.motionPlaybackSpeed, gazeSpriteBottomInset: getPetWindowSpriteBottomInset(pinned.lift), pinned, flipped,
+      cacheKey: `${cachePrefix}:motion:${paused}:${scale}:${hudScale}:lift${pinned.lift}:speed${preferences.motionPlaybackSpeed}:${preferences.bubbleScale}:${preferences.bubbleTheme}:${petButtonsCacheToken()}:${getActiveLocale()}:${flipped}:${geometry.width}:${geometry.height}:${geometry.pixelsPerUnit}:${geometry.footAnchor.x}:${geometry.footAnchor.y}`,
       language: getActiveLocaleLang(), role: petRole, dragRegion: petDragRegion,
     }), petPackage: { format: "motion", metadata: motion.metadata } };
   }
@@ -193,6 +194,7 @@ export async function createInstalledPetRender(
   const reactionState = getEffectiveReactionSpriteState(display?.reaction, badge);
   const waitingAnimationDurationMs = getAppStateSnapshot().preferences.waitingAnimationDurationMs;
   const hudScale = getAppStateSnapshot().preferences.hudScale as HudScaleValue;
+  const pinned = calculatePinnedBubbleLayout(pluginBubbles?.pinned?.bubble, hudScale, petWindowHitPadding, spriteLayout.frameHeight * scale);
   const stateRows = getConfiguredSpriteStates(waitingAnimationDurationMs);
 
   return {
@@ -205,7 +207,7 @@ export async function createInstalledPetRender(
     renderedPetId: petId,
     renderedOutfitId: outfitId,
     activities: metadata.activities ?? [],
-    cacheKey: `${cachePrefix}:${paused}:${scale}:hud${hudScale}:bubble${getAppStateSnapshot().preferences.bubbleScale}-${getAppStateSnapshot().preferences.bubbleTheme}:${petButtonsCacheToken()}:${atlasRelativePath}:v${spriteLayout.version}:gaze${metadata.gazeAnchor?.x ?? "default"},${metadata.gazeAnchor?.y ?? "default"}:${spritesheet.mtimeMs}:${spritesheet.size}:${getConfiguredSpriteCacheKey(waitingAnimationDurationMs)}:${getActiveLocale()}:${petFlipCacheToken(petId)}`,
+    cacheKey: `${cachePrefix}:${paused}:${scale}:hud${hudScale}:lift${pinned.lift}:bubble${getAppStateSnapshot().preferences.bubbleScale}-${getAppStateSnapshot().preferences.bubbleTheme}:${petButtonsCacheToken()}:${atlasRelativePath}:v${spriteLayout.version}:gaze${metadata.gazeAnchor?.x ?? "default"},${metadata.gazeAnchor?.y ?? "default"}:${spritesheet.mtimeMs}:${spritesheet.size}:${getConfiguredSpriteCacheKey(waitingAnimationDurationMs)}:${getActiveLocale()}:${petFlipCacheToken(petId)}`,
     bodyHtml,
     displayName,
     assetName: assetDisplayName,
@@ -213,7 +215,8 @@ export async function createInstalledPetRender(
     codexSpriteVersion: spriteLayout.version,
     ...(metadata.gazeAnchor ? { gazeAnchor: metadata.gazeAnchor } : {}),
     petScale: scale,
-    gazeSpriteBottomInset: getPetWindowSpriteBottomInset(hasPinned, hudScale),
+    gazeSpriteBottomInset: getPetWindowSpriteBottomInset(pinned.lift),
+    pinned,
     paused,
     flipped: isPetFlippedHorizontally(petId),
     html: createPetWindowDocument({
@@ -221,7 +224,7 @@ export async function createInstalledPetRender(
       reactionState, dragRegion: petDragRegion, flipped: isPetFlippedHorizontally(petId),
       spriteVersion: spriteLayout.version, paused, title: "OpenPets Default Pet", bodyHtml,
       styles: `
-            ${createPetWindowCss(paused, scale, hudScale, petDragRegion)}
+            ${createPetWindowCss(paused, scale, hudScale, petDragRegion, pinned.lift)}
             .installed-card { width: ${Math.ceil(spriteLayout.frameWidth * scale)}px; height: ${Math.ceil(spriteLayout.frameHeight * scale)}px; overflow: visible; position: relative; }
             .installed-sprite {
               position: absolute;

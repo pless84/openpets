@@ -8,6 +8,7 @@ import type { ActiveBubble } from "./plugin-bubble-arbiter.js";
 import type { UniversalSpriteState } from "@open-pets/pet-format/animation";
 import type { MotionBodyDescriptor } from "./pet-body-contract.js";
 import type { MotionLayout } from "./pet-motion-layout.js";
+import type { PinnedBubbleLayout } from "./pet-window-shape.js";
 import type { PetPackage } from "@open-pets/pet-format/package";
 
 export interface PetWindowInteractionHooks {
@@ -90,6 +91,7 @@ export interface PetContentRender {
   readonly gazeAnchor?: CodexPetGazeAnchor;
   readonly petScale: PetScaleValue;
   readonly gazeSpriteBottomInset: number;
+  readonly pinned: PinnedBubbleLayout;
   readonly paused: boolean;
   readonly flipped: boolean;
   readonly cacheKey: string;

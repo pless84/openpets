@@ -422,6 +422,14 @@ while the pet remains stationary at the bottom. Non-pinned floating speech bubbl
 launcher buttons are suppressed while full chat is open; pinned HUD bubbles remain visible and
 lift both chat surfaces with the pet, regardless of HUD scale.
 
+The lift follows the HUD's own height, which keeps the pet's feet clear of it:
+`calculatePinnedBubbleLayout` in `pet-window-shape.ts` derives the height from
+the bubble's content and HUD scale, then adds what the pet format's padding
+(28px for Classic, 8px for Motion) does not already clear. The lift stops where
+the pet itself would leave the carrier. Practice sessions hide the HUD and drop
+the lift. The row heights there mirror
+`.bubble.is-pinned` in `pet-window-styles.ts`; change them together.
+
 Assistant turn feedback routes operational context (header state, tool cards, turn status) inside
 the expanded chat. Duplicate speech bubbles are suppressed while chat is open, while pet reaction
 and activity animations (`thinking`, `working`, `error`) continue to play on the sprite.

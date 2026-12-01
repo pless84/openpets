@@ -170,7 +170,7 @@ try {
   const agentBody = createPetBodyMarkup("Agent Pet", "", `<div class="sprite"></div>`, "", false, "agent");
   assert.ok(!agentBody.includes("data-openpets-check-in-button"), "agent pets must not render a Check-in action");
 
-  const css = createPetWindowCss(false, 1, 1.1, "no-drag");
+  const css = createPetWindowCss(false, 1, 1.1, "no-drag", 0);
   // A stray brace makes the browser drop the next rule; it once dropped the
   // chat panel's `display: none` and left its tail visible under the pet.
   let braceDepth = 0;
@@ -202,9 +202,9 @@ try {
   assert.ok(!textareaFocus.includes("0 0 0"), "note focus must not use a glow ring");
 
   updatePreferences({ petButtonsSize: "small" });
-  const smallCss = createPetWindowCss(false, 1, 1.1, "no-drag");
+  const smallCss = createPetWindowCss(false, 1, 1.1, "no-drag", 0);
   updatePreferences({ petButtonsSize: "large" });
-  const largeCss = createPetWindowCss(false, 1, 1.1, "no-drag");
+  const largeCss = createPetWindowCss(false, 1, 1.1, "no-drag", 0);
   const smallBadge = ruleBlock(smallCss, ".openpets-check-in-badge");
   const largeBadge = ruleBlock(largeCss, ".openpets-check-in-badge");
   const smallFont = Number(smallBadge.match(/font-size:\s*(\d+)px/)?.[1]);

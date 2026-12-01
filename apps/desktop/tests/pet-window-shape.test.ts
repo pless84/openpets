@@ -1,12 +1,44 @@
 import assert from "node:assert/strict";
 
-import { calculatePetInteractiveShape, compactComposerGeometry, getEffectiveBubbleScale, getPetWindowPinnedLift, getPetWindowSpriteBottomInset, isRectangleContained } from "../src/pet-window-shape.js";
+import { calculatePetInteractiveShape, calculatePinnedBubbleLayout, compactComposerGeometry, getEffectiveBubbleScale, isRectangleContained, petWindowHitPadding } from "../src/pet-window-shape.js";
+import { hudScaleOptions } from "../src/app-state-core.js";
+import { motionPetHitPadding } from "../src/pet-motion-layout.js";
 import { defaultPetWindowSize } from "../src/display.js";
 import { calculateChatPanelBottom, defaultPetChatPanelLayout, expandedPetWindowSize } from "../src/default-pet-chat-geometry.js";
 
-assert.equal(getPetWindowPinnedLift(false, 1.25), 0);
-assert.equal(getPetWindowPinnedLift(true, 1.25), 35);
-assert.equal(getPetWindowSpriteBottomInset(true, 1.25), 63);
+// --- Pinned HUD clears the pet ---
+// Contract: a pinned HUD of any height, at any HUD size, ends at or below the
+// pet's feet, whatever padding the pet format keeps under them.
+{
+  const item = { value: 50, label: "CPU", iconName: "zap" };
+  const action = { id: "a", label: "Pause", style: "primary" as const, dismissesBubble: false };
+  const pinnedBubbles = {
+    oneRow: { hud: { items: [item, item] } },
+    twoRows: { hud: { items: [item, item, item, item] } },
+    threeItems: { hud: { items: [item, item, item] } },
+    rowWithActions: { hud: { items: [item] }, actions: [action] },
+    textWithActions: { text: "Focus\n24:10", actions: [action] },
+  };
+  // Heights at HUD scale 1, measured from the rendered bubble in Chromium.
+  const renderedHeights = { oneRow: 32, twoRows: 52, threeItems: 52, rowWithActions: 60, textWithActions: 71 };
+  const petHeight = 156;
+  for (const padding of [motionPetHitPadding, petWindowHitPadding]) {
+    for (const { value: hudScale } of hudScaleOptions) {
+      for (const [name, bubble] of Object.entries(pinnedBubbles)) {
+        const { lift } = calculatePinnedBubbleLayout(bubble, hudScale, padding, petHeight);
+        const hudTop = 6 + renderedHeights[name as keyof typeof renderedHeights] * hudScale;
+        assert.ok(lift + padding >= hudTop, `${name} at HUD scale ${hudScale} must not cover the feet (padding ${padding})`);
+      }
+    }
+  }
+  assert.equal(calculatePinnedBubbleLayout(undefined, 2, motionPetHitPadding, petHeight).lift, 0, "no HUD leaves the pet where it was");
+
+  const endlessHud = { markdownHtml: "line<br>".repeat(120) };
+  for (const padding of [motionPetHitPadding, petWindowHitPadding]) {
+    const { lift } = calculatePinnedBubbleLayout(endlessHud, 2, padding, petHeight);
+    assert.ok(lift + padding * 2 + petHeight <= defaultPetWindowSize.height, "an oversized HUD must not push the pet out of the window");
+  }
+}
 
 // --- Collapsed Pet Interactive Shape ---
 
@@ -176,7 +208,7 @@ assert.equal(getPetWindowSpriteBottomInset(true, 1.25), 63);
     spriteHeight: 32,
     scale: 1,
     hasBubble: false,
-    hasPinned: true,
+    pinned: calculatePinnedBubbleLayout({ hud: { items: [{ value: 1 }] } }, 1.4, petWindowHitPadding, 32),
     hudScale: 1.4,
     isExpanded: false,
   });

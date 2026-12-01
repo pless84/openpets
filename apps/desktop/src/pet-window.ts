@@ -12,7 +12,7 @@ import { defaultPetSprite, type PetMotionState, type UniversalSpriteState } from
 import { computeEffectiveWaylandBackend, isLayerShellBackendRequested, shouldPetWindowBeFocusable } from "./wayland-backend.js";
 import { adoptPetWindowForLayerShell, isLayerShellHelperAvailable } from "./wayland-layer-backend.js";
 import { isLatestPetRenderSequence } from "./pet-render-lifecycle.js";
-import { calculatePetInteractiveShape } from "./pet-window-shape.js";
+import { calculatePetInteractiveShape, noPinnedBubble, type PinnedBubbleLayout } from "./pet-window-shape.js";
 import { toCollapsedPosition } from "./default-pet-chat-geometry.js";
 import { bindPetCarrierSurface, getCarrierChatPanelHeight, getCarrierPanelState } from "./default-pet-chat.js";
 import { isExpandedCarrierState } from "./pet-carrier-surface.js";
@@ -60,7 +60,7 @@ const petWindowLayerShellBackends = new WeakMap<BrowserWindow, boolean>();
 const petWindowX11MapLifecycles = new WeakMap<BrowserWindow, PetWindowX11MapLifecycle>();
 const petWindowSpriteGeometry = new WeakMap<BrowserWindow, { width: number; height: number }>();
 const petWindowMotionLayout = new WeakMap<BrowserWindow, MotionLayout>();
-const petWindowShapeState = new WeakMap<BrowserWindow, { scale: PetScaleValue; hasBubble: boolean; hasPinned: boolean; hasMediaBubble: boolean }>();
+const petWindowShapeState = new WeakMap<BrowserWindow, { scale: PetScaleValue; hasBubble: boolean; pinned: PinnedBubbleLayout; hasMediaBubble: boolean }>();
 const bodyStates = new WeakMap<BrowserWindow, ReturnType<typeof createPetBodyState>>();
 const fetchObservers = new WeakMap<BrowserWindow, Set<() => void>>();
 const committedFetchRevision = new WeakMap<BrowserWindow, string>();
@@ -866,7 +866,6 @@ export async function loadPersistentPetContent(window: BrowserWindow, petId: str
     logError("pet.window", "default motion preparation failed; retaining current body", error instanceof Error ? error : { error });
     return;
   }
-  const hasPinned = Boolean(pluginBubbles?.pinned);
   const bubbleHtml = createBubbleMarkup(display, paused, badge, dismissToken, pluginBubbles);
   const hasBubble = Boolean(bubbleHtml.trim());
   const hasMediaBubble = bubbleHasMediaPreview(display, paused, pluginBubbles);
@@ -875,7 +874,7 @@ export async function loadPersistentPetContent(window: BrowserWindow, petId: str
     rememberPetRenderGeometry(window, render);
     updatePetGazeConfiguration(window, render, render.flipped);
     if (!render.motion) updatePetActivityRender(window, render);
-    applyLinuxPetWindowShape(window, render.petScale, hasBubble, hasPinned, hasMediaBubble);
+    applyLinuxPetWindowShape(window, render.petScale, hasBubble, render.pinned, hasMediaBubble);
   };
   if (windowLoadSequences.get(window) !== sequence || window.isDestroyed()) return;
   const appearance = preparePetAppearance(window, render);
@@ -926,7 +925,6 @@ export async function loadExplicitPetContent(window: BrowserWindow, petId: strin
       undefined,
       shouldUseWaylandNativePetDrag() ? "drag" : "no-drag",
     );
-    const hasPinned = Boolean(pluginBubbles?.pinned);
     const bubbleHtml = createBubbleMarkup(display, false, badge, dismissToken, pluginBubbles);
     const hasBubble = Boolean(bubbleHtml.trim());
     const hasMediaBubble = bubbleHasMediaPreview(display, false, pluginBubbles);
@@ -935,7 +933,7 @@ export async function loadExplicitPetContent(window: BrowserWindow, petId: strin
       rememberPetRenderGeometry(window, render);
       updatePetGazeConfiguration(window, render, render.flipped);
       if (!render.motion) updatePetActivityRender(window, render);
-      applyLinuxPetWindowShape(window, scale, hasBubble, hasPinned, hasMediaBubble);
+      applyLinuxPetWindowShape(window, scale, hasBubble, render.pinned, hasMediaBubble);
     };
     if (windowLoadSequences.get(window) !== sequence || window.isDestroyed()) return;
     const appearance = preparePetAppearance(window, render);
@@ -1008,7 +1006,7 @@ function applyPetWindowScaleOverride(window: BrowserWindow): void {
     setPetGazeScale(window, scale);
     window.webContents.send("openpets:pet-scale-override", scale);
     const shapeState = petWindowShapeState.get(window);
-    if (shapeState) applyLinuxPetWindowShape(window, shapeState.scale, shapeState.hasBubble, shapeState.hasPinned, shapeState.hasMediaBubble);
+    if (shapeState) applyLinuxPetWindowShape(window, shapeState.scale, shapeState.hasBubble, shapeState.pinned, shapeState.hasMediaBubble);
   });
 }
 
@@ -1133,8 +1131,8 @@ export function readWindowPosition(window: BrowserWindow): Point {
   return clampToVisibleWorkArea(rawPos, defaultPetWindowSize);
 }
 
-function applyLinuxPetWindowShape(window: BrowserWindow, scale: PetScaleValue, hasBubble: boolean, hasPinned = false, hasMediaBubble = false): void {
-  petWindowShapeState.set(window, { scale, hasBubble, hasPinned, hasMediaBubble });
+function applyLinuxPetWindowShape(window: BrowserWindow, scale: PetScaleValue, hasBubble: boolean, pinned: PinnedBubbleLayout = noPinnedBubble, hasMediaBubble = false): void {
+  petWindowShapeState.set(window, { scale, hasBubble, pinned, hasMediaBubble });
   if (process.platform !== "linux" || window.isDestroyed()) return;
 
   const panelState = getCarrierPanelState(window);
@@ -1150,7 +1148,7 @@ function applyLinuxPetWindowShape(window: BrowserWindow, scale: PetScaleValue, h
     motionLayout: currentMotionLayout(window),
     motionDocumentScale: petWindowMotionLayout.get(window)?.input.requestedScale,
     hasBubble,
-    hasPinned,
+    pinned,
     hudScale,
     bubbleScale: getAppStateSnapshot().preferences.bubbleScale,
     bubbleHasMedia: hasMediaBubble,
@@ -1176,7 +1174,7 @@ function applyLinuxPetWindowShape(window: BrowserWindow, scale: PetScaleValue, h
 
   try {
     window.setShape(physicalShape);
-    debug("pet.window", "linux window shape applied", { windowId: window.id, scale, hasBubble, hasPinned, hudScale, scaleFactor, shape: physicalShape });
+    debug("pet.window", "linux window shape applied", { windowId: window.id, scale, hasBubble, pinned, hudScale, scaleFactor, shape: physicalShape });
   } catch (error) {
     logError("pet.window", "linux window shape failed", error instanceof Error ? error : { error });
   }
@@ -1202,7 +1200,7 @@ export function applyLinuxPetWindowShapeWithExpansion(
     scale,
     motionLayout: currentMotionLayout(window),
     motionDocumentScale: petWindowMotionLayout.get(window)?.input.requestedScale,
-    hasPinned: petWindowShapeState.get(window)?.hasPinned ?? false,
+    pinned: petWindowShapeState.get(window)?.pinned,
     hasBubble: false,
     hudScale,
     isExpanded,

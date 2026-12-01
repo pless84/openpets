@@ -2,6 +2,7 @@ import type { MotionBodyDescriptor } from "./pet-body-contract.js";
 import type { HudScaleValue, MotionPlaybackSpeedValue, PetScaleValue } from "./app-state.js";
 import type { UniversalSpriteState } from "@open-pets/pet-format/animation";
 import type { PetContentRender } from "./pet-window-types.js";
+import type { PinnedBubbleLayout } from "./pet-window-shape.js";
 import { createPetWindowCss } from "./pet-window-styles.js";
 import { createPetWindowDocument } from "./pet-window-document.js";
 import { calculateMotionLayout, motionLayoutCssVariables, type MotionLayoutInput } from "./pet-motion-layout.js";
@@ -18,6 +19,7 @@ export function createInstalledMotionRender(options: {
   readonly hudScale: HudScaleValue;
   readonly motionSpeed: MotionPlaybackSpeedValue;
   readonly gazeSpriteBottomInset: number;
+  readonly pinned: PinnedBubbleLayout;
   readonly flipped: boolean;
   readonly cacheKey: string;
   readonly language: string;
@@ -30,7 +32,7 @@ export function createInstalledMotionRender(options: {
   const variables = Object.entries(motionLayoutCssVariables(motionLayout)).map(([name, value]) => `${name}: ${value};`).join(" ");
 
   const styles = `
-    ${createPetWindowCss(options.paused, scale, options.hudScale, options.dragRegion)}
+    ${createPetWindowCss(options.paused, scale, options.hudScale, options.dragRegion, options.pinned.lift)}
     .stage { ${variables} }
     .pet-shell { width: var(--motion-shell-width); height: var(--motion-shell-height); left: var(--motion-shell-left); top: var(--motion-shell-top); transform-origin: var(--motion-foot-origin-x) var(--motion-foot-origin-y); }
     .pet-hitbox { width: var(--motion-hitbox-width); height: var(--motion-hitbox-height); }
@@ -50,6 +52,7 @@ export function createInstalledMotionRender(options: {
     codexSpriteVersion: 1,
     petScale: scale,
     gazeSpriteBottomInset: options.gazeSpriteBottomInset,
+    pinned: options.pinned,
     paused: options.paused,
     flipped: options.flipped,
     html: createPetWindowDocument({

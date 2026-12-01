@@ -50,7 +50,7 @@ export function registerPetGazeWindow(window: BrowserWindow): void {
     gazeAnchor: undefined,
     layoutPetScale: defaultPetScale,
     petScaleOverride: null,
-    gazeSpriteBottomInset: getPetWindowSpriteBottomInset(false),
+    gazeSpriteBottomInset: getPetWindowSpriteBottomInset(0),
     pluginSpriteOverride: false,
     activityOverride: false,
     rendererReady: false,

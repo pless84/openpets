@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { getAppStateSnapshot, type HudScaleValue, type PetScaleValue } from "./app-state.js";
 import { getCodexPetSpritePosition, type CodexPetSpriteLayout } from "@open-pets/pet-format/sprite-layout";
 import { getCodexV2GazeSpritePosition } from "./codex-pets-core.js";
-import { compactComposerGeometry, getEffectiveBubbleScale, getPetWindowPinnedLift, petBottom, petWindowHitPadding } from "./pet-window-shape.js";
+import { compactComposerGeometry, getEffectiveBubbleScale, petBottom, petWindowHitPadding, pinnedBubbleBottom } from "./pet-window-shape.js";
 import { defaultPetWindowSize } from "./display.js";
 import {
   calculateChatPanelBottom,
@@ -20,7 +20,7 @@ import { defaultPetSprite } from "@open-pets/pet-format/animation";
 import { mirrorDirectionalSpriteState, motionToSpriteState, type PetMotionState, type SpriteStateDefinition, type UniversalSpriteState } from "@open-pets/pet-format/animation";
 import { createPetWindowThemeCss } from "./pet-theme.js";
 
-export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudScale: HudScaleValue, petDragRegion: "drag" | "no-drag"): string {
+export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudScale: HudScaleValue, petDragRegion: "drag" | "no-drag", pinnedLift: number): string {
   const opacity = paused ? "0.62" : "1";
   const playState = paused ? "paused" : "running";
   const scaledWidth = Math.ceil(defaultPetSprite.frameWidth * scale);
@@ -29,8 +29,7 @@ export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudSca
   const compactComposerBottom = Math.ceil(petBottom + scaledHeight + compactComposerGeometry.bottomGap);
   const chatPanelBottom = calculateChatPanelBottom(scaledHeight, petBottom, defaultPetChatPanelLayout.gap);
   // The pet and transient bubbles are lifted above the pinned plugin bubble
-  // (HUD); the lift grows with the HUD's own scale so they never overlap.
-  const pinnedLift = getPetWindowPinnedLift(true, hudScale);
+  // (HUD) by `pinnedLift`, which follows the HUD's content and scale.
   const buttonPreferences = getAppStateSnapshot().preferences;
   // Speech bubbles scale from their arrow tip; the cap differs when the
   // pinned HUD lifts the bubble higher in the window.
@@ -204,7 +203,7 @@ export function createPetWindowCss(paused: boolean, scale: PetScaleValue, hudSca
     .bubble.is-pinned {
       position: absolute;
       left: 50%;
-      bottom: 6px;
+      bottom: ${pinnedBubbleBottom}px;
       z-index: 4;
       width: 188px;
       max-width: calc((100% - 16px) / ${hudScale});
@@ -1591,6 +1590,10 @@ function createSessionOverlayCss(scaledSpriteHeight: number): string {
     }
     .pet-hitbox {
       transition: transform 1100ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    /* The session hides the HUD, so the pet gives up its lift. */
+    html[data-session-open="true"] .stage.has-pinned .pet-hitbox {
+      bottom: ${Math.max(0, petBottom - petWindowHitPadding)}px;
     }
     html[data-session-open="true"] .pet-hitbox {
       transform: translateX(-50%) translateY(calc(-1 * var(--session-pet-lift)));

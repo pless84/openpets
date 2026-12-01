@@ -3,7 +3,9 @@ import {
   calculateChatPanelY,
   defaultPetChatPanelLayout,
 } from "./default-pet-chat-geometry.js";
+import { defaultPetWindowSize } from "./display.js";
 import type { MotionLayout } from "./pet-motion-layout.js";
+import type { PluginBubbleDescriptor } from "./plugin-sdk-bridge.js";
 import { defaultPetSprite } from "@open-pets/pet-format/animation";
 
 export type PetShapeRectangle = {
@@ -23,7 +25,8 @@ export type PetInteractiveShapeOptions = {
   /** Scale used to generate the committed document's overlay CSS, not a live sprite override. */
   readonly motionDocumentScale?: number;
   readonly hasBubble: boolean;
-  readonly hasPinned?: boolean;
+  /** Geometry of the committed pinned HUD; absent when nothing is pinned. */
+  readonly pinned?: PinnedBubbleLayout;
   readonly hudScale?: number;
   /** Preferred speech bubble scale; the effective scale is capped by {@link getEffectiveBubbleScale}. */
   readonly bubbleScale?: number;
@@ -70,6 +73,8 @@ export const compactComposerGeometry = Object.freeze({
 export const petBottom = 22;
 export const petWindowHitPadding = 28;
 const petWindowPinnedLiftUnit = 28;
+/** Distance from the carrier bottom to the pinned HUD (matches `.bubble.is-pinned`). */
+export const pinnedBubbleBottom = 6;
 const bubbleHeight = 156;
 const companionLauncherSize = 22;
 const companionLauncherInset = 8;
@@ -103,13 +108,75 @@ export function getEffectiveBubbleScale(preferredScale: number, windowWidth: num
   return Math.floor(Math.max(1, Math.min(preferredScale, fitWidth, fitHeight)) * 100) / 100;
 }
 
-export function getPetWindowPinnedLift(hasPinned: boolean, hudScale = 1): number {
-  return hasPinned ? Math.round(petWindowPinnedLiftUnit * hudScale) : 0;
+export interface PinnedBubbleLayout {
+  /** How far the pet and everything anchored to it moves up. */
+  readonly lift: number;
+  /** Distance from the carrier bottom to the top edge of the rendered HUD. */
+  readonly top: number;
+}
+
+export const noPinnedBubble: PinnedBubbleLayout = Object.freeze({ lift: 0, top: 0 });
+
+type PinnedBubbleContent = Pick<
+  PluginBubbleDescriptor,
+  "actions" | "hud" | "iconName" | "imagePath" | "indicator" | "input" | "markdownHtml" | "svgPath" | "text"
+>;
+
+/**
+ * Unscaled height of a pinned bubble. Its rows have fixed heights in
+ * pet-window-styles, because pinned text and buttons never wrap.
+ */
+function getPinnedBubbleHeight(bubble: PinnedBubbleContent): number {
+  const partHeights: number[] = [];
+  const hasBody = bubble.markdownHtml !== undefined || bubble.text !== undefined;
+  if (bubble.indicator) {
+    partHeights.push(bubble.indicator.borderColor ? 20 : 18);
+    if (hasBody) partHeights.push(17);
+  }
+  if (bubble.svgPath || bubble.imagePath) partHeights.push(66);
+  else if (bubble.iconName) partHeights.push(16);
+  if (hasBody) {
+    const lineBreaks = bubble.markdownHtml !== undefined
+      ? bubble.markdownHtml.match(/<br>/g)
+      : bubble.text?.match(/\n/g);
+    partHeights.push(16 + 13 * (lineBreaks?.length ?? 0));
+  }
+  if (bubble.hud) {
+    const rows = Math.ceil(bubble.hud.items.length / 2);
+    partHeights.push(4 + 14 * rows + 6 * (rows - 1));
+  }
+  if (bubble.input) partHeights.push(28);
+  if (bubble.actions?.length) partHeights.push(22);
+
+  const borderAndPadding = 14;
+  const gaps = 6 * Math.max(0, partHeights.length - 1);
+  return borderAndPadding + gaps + partHeights.reduce((sum, height) => sum + height, 0);
+}
+
+/**
+ * Places the pet above a pinned HUD. The HUD's height depends on its content,
+ * and each pet format keeps its own padding between hitbox and feet, so the
+ * lift makes up whatever that padding does not already clear. It never takes
+ * room the pet itself needs: a HUD too tall for the carrier overlaps the pet
+ * instead of pushing it out of the window.
+ */
+export function calculatePinnedBubbleLayout(
+  bubble: PinnedBubbleContent | undefined,
+  hudScale: number,
+  spritePadding: number,
+  petHeight: number,
+): PinnedBubbleLayout {
+  if (!bubble) return noPinnedBubble;
+  const top = Math.ceil(pinnedBubbleBottom + getPinnedBubbleHeight(bubble) * hudScale);
+  const minimumLift = Math.round(petWindowPinnedLiftUnit * hudScale);
+  const liftToClearHud = top - spritePadding;
+  const freeHeight = Math.floor(defaultPetWindowSize.height - petHeight - spritePadding * 2);
+  return { lift: Math.max(minimumLift, Math.min(liftToClearHud, freeHeight)), top };
 }
 
 /** Distance from the carrier bottom to the sprite bottom, including the pinned-HUD lift. */
-export function getPetWindowSpriteBottomInset(hasPinned: boolean, hudScale = 1): number {
-  return petWindowHitPadding + getPetWindowPinnedLift(hasPinned, hudScale);
+export function getPetWindowSpriteBottomInset(pinnedLift: number): number {
+  return petWindowHitPadding + pinnedLift;
 }
 
 /**
@@ -124,7 +191,7 @@ export function calculatePetInteractiveShape(options: PetInteractiveShapeOptions
   const overlayHeight = options.motionLayout
     ? Math.ceil(defaultPetSprite.frameHeight * (options.motionDocumentScale ?? options.scale))
     : scaledHeight;
-  const pinnedLift = getPetWindowPinnedLift(options.hasPinned ?? false, options.hudScale ?? 1);
+  const pinnedLift = options.pinned?.lift ?? 0;
 
   if (options.isSessionOpen) {
     const fullWindow: PetShapeRectangle = { x: 0, y: 0, width: options.windowWidth, height: options.windowHeight };
@@ -158,17 +225,17 @@ export function calculatePetInteractiveShape(options: PetInteractiveShapeOptions
   const shape: PetShapeRectangle[] = [petHitbox];
   if (options.motionLayout) shape.push(translateMotionRect(options.motionLayout.bodyBounds, options.motionLayout));
 
-  if (options.hasPinned && !options.isExpanded) {
+  if (options.pinned && options.pinned.top > 0 && !options.isExpanded) {
     const rawHudWidth = 188;
     const effectiveHudScale = options.hudScale ?? 1;
     const maxHudWidth = Math.max(0, options.windowWidth - 16);
     const hudWidth = Math.min(maxHudWidth, Math.ceil(rawHudWidth * effectiveHudScale));
-    const hudHeight = Math.ceil(64 * effectiveHudScale);
+    const hudHeight = Math.min(options.windowHeight, Math.max(Math.ceil(64 * effectiveHudScale) + pinnedBubbleBottom, options.pinned.top));
     shape.push({
       x: Math.round((options.windowWidth - hudWidth) / 2),
-      y: Math.max(0, options.windowHeight - hudHeight - 6),
+      y: options.windowHeight - hudHeight,
       width: hudWidth,
-      height: Math.min(hudHeight + 6, options.windowHeight),
+      height: hudHeight,
     });
   }
 
