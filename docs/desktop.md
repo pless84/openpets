@@ -40,10 +40,12 @@ launching a second one.
 order): install lifecycle handlers → initialize app state → initialize the
 logger → register the configured Talk shortcut → create the tray → start the
 `PetDisplayCoordinator` → start the local IPC server → start the persisted, opt-in remote-control service if enabled
-→ initialize and start the plugin service (with the Electron JS host) → start
-the optional Teams service and reconcile its Team Pack → start the bundled
-Manager Check-ins service → construct the host Pet Assistant service → optionally
-show the default pet. Shutdown stops the `PetDisplayCoordinator` before
+→ initialize the plugin service (with the Electron JS host) → show the visible
+companions → construct the host Pet Assistant and Talk services → start the
+plugin service → start the optional Teams service and reconcile its Team Pack →
+start the bundled Manager Check-ins service. Plugins start once their
+presenter can show output (see [Plugins](/plugins)); Teams and Manager
+Check-ins follow them, while chat and Talk do not wait. Shutdown stops the `PetDisplayCoordinator` before
 unregistering the exact shortcut and stopping voice, then stops the bounded Pet
 Assistant turns and Teams before plugin teardown,
 remote-control listener, local IPC server, and pet windows.
@@ -972,7 +974,7 @@ and shutdown.
 
 #### Pet Assistant host integration (#138, #146)
 
-Once `PluginService.start()` resolves, `pet-assistant-host.ts` constructs the
+Before the plugin runtime starts, `pet-assistant-host.ts` constructs the
 single host-owned `PetAssistantService`. `text-model-client.ts` uses a stable
 operation snapshot from `provider-service.ts` for the selected text profile;
 secret credential values are resolved from `PluginSecretsStore` and never enter

@@ -152,8 +152,8 @@ original identity. Primary switching cancels the old typed turn and drains voice
 New starts are blocked during selection, and feedback from another identity is
 not displayed on the selected pet.
 
-After `PluginService.start()` resolves, the desktop constructs one canonical
-in-memory Pet Assistant service. Each turn reads the current host text-provider
+Before it starts plugins, the desktop constructs one canonical in-memory Pet
+Assistant service. Each turn reads the current host text-provider
 provider operation and the current host-owned personality profile, discovers enabled
 generation-pinned capabilities, and routes validated tool calls back through
 `PluginService`. Provider codecs and the lifecycle enforce bounded context,

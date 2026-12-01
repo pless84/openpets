@@ -408,6 +408,7 @@ main.ts/settings → i18n.setLocaleFromPreference(system/user locale)
 - `agent-pet-controller.ts`: Lease-triggered pet windows, dismissal tracking, transient displays, status badges, logging
 - `pet-motion-engine.ts`: Single autonomous position writer for finite movement, follow, physics and per-companion roaming. Companion registrations keep the motion handle separate from the package ID used for terminal confinement. Native play reservations outrank ordinary movement, fullscreen status gates automatic work, and intended window dimensions come from the geometry owner.
 - `built-in-pet-installation.ts`: Checks the installed Motion Hoodie Cat manifest, thumbnail, balls, and clips against `assets/built-in-pet/`. Repairs missing or changed files through the existing install transaction before carriers start.
+- `plugin-companion-readiness.ts`: Bounded, cancellable wait until a plugin's presenter has committed an appearance. `plugin-runtime.ts` awaits it, through the presentation capability, when the runtime starts.
 - `plugin-companion-target.ts`: Resolves eligible companion identities for plugin management and committed, visible surfaces for presentation. Both prefer the assigned companion and can fall back to the primary.
 - `pet-fetch-playback.ts`: Snapshot-pinned user-play stage adapter over the existing body arbiter, actual first-frame/completion receipts and measured/flipped contact geometry.
 - `pet-fetch-session.ts`: Ball gesture/flight and repeatable fetch-round orchestration through injected movement, body playback and ball resources.

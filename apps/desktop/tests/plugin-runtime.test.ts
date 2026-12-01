@@ -417,6 +417,91 @@ await scenario("javascript stop cancels host", async ({ store }) => {
   assert.equal(jsHost.instances[0].stopped, true);
 });
 
+const presentationsReadyWhen = (waitUntilReady: (pluginId: string, isWanted: () => boolean) => Promise<void>) => ({
+  resolve: () => null,
+  resolveIdentity: () => null,
+  list: () => [],
+  onChange: () => () => undefined,
+  invalidateOwner: () => undefined,
+  waitUntilReady,
+});
+
+await scenario("plugin code does not run before its presenter is ready", async ({ store, scheduler, petApi }) => {
+  const jsHost = new FakeJsHost();
+  addPlugin(store, { manifestVersion: 3, runtime: "javascript", approvedPermissions: ["pet:speak"] }, jsManifest({ permissions: ["pet:speak"] }));
+  let presenterReady!: () => void;
+  const ready = new Promise<void>((resolve) => { presenterReady = resolve; });
+  const capabilities = createDefaultPluginHostCapabilities(petApi);
+  capabilities.presentations = presentationsReadyWhen(() => ready);
+  const rt = new PluginRuntime({ stateStore: store, petApi, scheduler, allowedPluginRoots: [currentRoot], currentAppVersion: "5.0.0", jsHost, capabilities });
+  const starting = rt.start();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(jsHost.starts.length, 0);
+  presenterReady();
+  await starting;
+  assert.equal(jsHost.starts.length, 1);
+  assert.equal(rt.isPluginActive("plug", "1.0.0"), true);
+  await rt.stop();
+});
+
+await scenario("reloading a running plugin does not wait for its presenter", async ({ store, scheduler, petApi }) => {
+  const jsHost = new FakeJsHost();
+  addPlugin(store, { manifestVersion: 3, runtime: "javascript", approvedPermissions: ["pet:speak"] }, jsManifest({ permissions: ["pet:speak"] }));
+  let ready = Promise.resolve();
+  const capabilities = createDefaultPluginHostCapabilities(petApi);
+  capabilities.presentations = presentationsReadyWhen(() => ready);
+  const rt = new PluginRuntime({ stateStore: store, petApi, scheduler, allowedPluginRoots: [currentRoot], currentAppVersion: "5.0.0", jsHost, capabilities });
+  await rt.start();
+  ready = new Promise<void>(() => undefined);
+  await rt.reloadPlugin("plug");
+  assert.equal(rt.isPluginActive("plug", "1.0.0"), true);
+  await rt.stop();
+});
+
+await scenario("a waiting plugin starts once, and neither reloading nor disabling it waits for the presenter", async ({ store, scheduler, petApi }) => {
+  for (const disable of [false, true]) {
+    const jsHost = new FakeJsHost();
+    addPlugin(store, { manifestVersion: 3, runtime: "javascript", approvedPermissions: ["pet:speak"] }, jsManifest({ permissions: ["pet:speak"] }));
+    let presenterReady = false;
+    let waiting!: () => void;
+    const wait = new Promise<void>((resolve) => { waiting = resolve; });
+    const capabilities = createDefaultPluginHostCapabilities(petApi);
+    capabilities.presentations = presentationsReadyWhen(async (_pluginId, isWanted) => {
+      waiting();
+      while (isWanted() && !presenterReady) await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    const rt = new PluginRuntime({ stateStore: store, petApi, scheduler, allowedPluginRoots: [currentRoot], currentAppVersion: "5.0.0", jsHost, capabilities });
+    const starting = rt.start();
+    await wait;
+    if (disable) store.setEnabled("plug", false);
+    await rt.reloadPlugin("plug");
+    assert.equal(jsHost.starts.length, 0);
+    presenterReady = true;
+    await starting;
+    assert.equal(jsHost.starts.length, disable ? 0 : 1);
+    await rt.stop();
+  }
+});
+
+await scenario("stopping releases a plugin that waits for its presenter without running it", async ({ store, scheduler, petApi }) => {
+  const jsHost = new FakeJsHost();
+  addPlugin(store, { manifestVersion: 3, runtime: "javascript", approvedPermissions: ["pet:speak"] }, jsManifest({ permissions: ["pet:speak"] }));
+  let waiting!: () => void;
+  const wait = new Promise<void>((resolve) => { waiting = resolve; });
+  const capabilities = createDefaultPluginHostCapabilities(petApi);
+  capabilities.presentations = presentationsReadyWhen(async (_pluginId, isWanted) => {
+    waiting();
+    while (isWanted()) await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  const rt = new PluginRuntime({ stateStore: store, petApi, scheduler, allowedPluginRoots: [currentRoot], currentAppVersion: "5.0.0", jsHost, capabilities });
+  const starting = rt.start();
+  await wait;
+  await rt.stop();
+  await starting;
+  assert.equal(jsHost.starts.length, 0);
+  assert.equal(store.getRecord("plug")?.brokenReason, undefined);
+});
+
 await scenario("stop drains in-flight javascript startup", async ({ store }) => {
   addPlugin(store, { manifestVersion: 3, runtime: "javascript", sdkVersion: "4.0.0", approvedPermissions: ["voice:listen"] }, jsManifest({ manifestVersion: 3, sdkVersion: "4.0.0", permissions: ["voice:listen"] }));
   let releaseStart!: () => void;

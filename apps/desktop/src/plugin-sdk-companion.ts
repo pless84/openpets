@@ -14,6 +14,8 @@ export interface PluginPresentationProvider {
   list(): PluginCompanionInfo[];
   onChange(handler: (pets: PluginCompanionInfo[]) => void): () => void;
   invalidateOwner(owner: PresentationOwnerToken): void;
+  /** Settles once the plugin's presenter can show output, or the caller no longer wants to wait. */
+  waitUntilReady?(pluginId: string, isWanted: () => boolean): Promise<void>;
 }
 
 export function createPluginCompanionApi(options: {

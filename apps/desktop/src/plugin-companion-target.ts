@@ -23,6 +23,11 @@ function candidateIds(snapshot: CompanionSnapshot, pluginId: string, id: string 
   return assigned && assigned !== primary ? [assigned, primary] : [primary];
 }
 
+/** The companions that may present a plugin's output, preferred one first. */
+export function getPluginPresenterCandidates(pluginId: string): readonly string[] {
+  return candidateIds(getAppStateSnapshot().companions, pluginId, null);
+}
+
 function installedCompanion(state: OpenPetsStateV1, id: string): CompanionRecord | undefined {
   const record = state.companions.companions.find((item) => item.id === id);
   if (!record || !state.pets.installed.some((pet) => pet.id === record.petId && !pet.broken)) return;
