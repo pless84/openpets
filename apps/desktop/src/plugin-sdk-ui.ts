@@ -72,6 +72,23 @@ export function createPluginUiApi(options: {
     return { bubbleId };
   };
 
+  let presenterBubbleFailed = false;
+
+  /** Reports the first bubble after a failure, which ends the log throttle's outage. */
+  const showPresenterBubble = async (spec: unknown): Promise<{ bubbleId: string }> => {
+    try {
+      const shown = await showBubble("default", spec);
+      if (presenterBubbleFailed) {
+        presenterBubbleFailed = false;
+        logger("info", "plugin bubble recovered", { pluginId });
+      }
+      return shown;
+    } catch (error) {
+      presenterBubbleFailed = true;
+      throw error;
+    }
+  };
+
   const requireBubble = (bubbleId: unknown): BubbleSlot => {
     const slot = state.bubbles.get(String(bubbleId));
     if (!slot) throw new Error("Plugin bubble is no longer live.");
@@ -290,11 +307,11 @@ export function createPluginUiApi(options: {
 
   return {
     api: {
-      bubble: (spec: unknown) => showBubble("default", spec),
+      bubble: (spec: unknown) => showPresenterBubble(spec),
       alert: async (spec: unknown) => {
         const alertOptions = isRecord(spec) ? spec : { text: spec };
         const { indicator, ...bubbleOptions } = alertOptions;
-        const handle = await showBubble("default", { ...bubbleOptions, ...(indicator === false ? {} : { indicator }), sticky: true, priority: "high" });
+        const handle = await showPresenterBubble({ ...bubbleOptions, ...(indicator === false ? {} : { indicator }), sticky: true, priority: "high" });
         if (alertOptions.sound !== undefined) {
           void Promise.resolve().then(async () => {
             try { await audio.play(alertOptions.sound, { volume: alertOptions.volume }); }

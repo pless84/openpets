@@ -1093,8 +1093,9 @@ and whenever it reaches 2 MB, and the two previous files are kept, so logs stay
 around 6 MB however long the app runs. Lines over 16 KB are cut. Quitting
 waits for queued lines to be written. Keep recurring healthy events, such as lease
 heartbeats, out of the log so they do not push out useful history. A plugin repeating the same
-network failure logs it once per 10 minutes with the number of lines skipped
-(`plugin-failure-throttle-core.ts`); stream starts are still logged each time. Renderer diagnostics
+network, `ui.bubble` or `ui.alert` failure logs it once per 10 minutes with the number of lines skipped
+(`plugin-failure-throttle-core.ts`). Its first such bubble after a failure logs `plugin bubble recovered`,
+so the next failure is logged at once. Stream starts are still logged each time. Renderer diagnostics
 should be routed here so failures are visible in the log file, not only DevTools
 (see the logging guidance in `AGENTS.md`).
 

@@ -335,6 +335,38 @@ await scenario("audio and voice carry the owning generation into stop cleanup", 
   assert.deepEqual(calls, ["sound:0", "voice:0", "stop:0", "cleanup:0"]);
 });
 
+await scenario("a bubble shown after failures ends the log throttle's outage", async ({ store }) => {
+  const record = { ...store.getRecord("plug")!, approvedPermissions: ["pet:speak" as const] };
+  store.upsertRecord(record);
+  const recoveries: unknown[] = [];
+  const capabilities = createTestCapabilities();
+  const showBubble = capabilities.bubbles.show;
+  const bridge = new PluginSdkBridge({
+    stateStore: store,
+    petApi: { speak() {}, moveBy() {}, wander() {}, moveToHome() {} },
+    scheduler: { setTimeout: () => ({ cancel() {} }) },
+    capabilities,
+    logger: (_level, message, fields) => {
+      if (message === "plugin bubble recovered") recoveries.push(fields?.pluginId);
+    },
+  });
+  const api = bridge.createApi(record, manifest({ permissions: record.approvedPermissions }));
+
+  await api.ui.bubble("Hello");
+  assert.deepEqual(recoveries, [], "healthy bubbles stay out of the log");
+
+  capabilities.bubbles.show = async () => { throw new Error("No visible, available companion presenter."); };
+  await assert.rejects(() => api.ui.bubble("Hello"));
+  await assert.rejects(() => api.ui.bubble("Hello"));
+
+  capabilities.bubbles.show = showBubble;
+  await api.pets.forPet("other-pet").speak("Hello");
+  assert.deepEqual(recoveries, [], "a bubble on another pet does not end the outage");
+  await api.ui.bubble("Hello");
+  await api.ui.bubble("Hello again");
+  assert.deepEqual(recoveries, ["plug"], "one outage reports one recovery");
+});
+
 await scenario("hud bubble spec validation is enforced", async ({ store, bridge }) => {
   const record = store.getRecord("plug")!;
   const updatedRecord = {

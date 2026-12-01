@@ -89,7 +89,35 @@ function createHarness() {
 {
   const { entries, log } = createHarness();
   for (let count = 0; count < 3; count++) log("warn", "plugin sdk dispatch failed", { pluginId: "buddy", route: "storage.set", reason: "quota exceeded" });
-  assert.equal(entries.length, 3, "failures with no recovery signal should all be logged");
+  for (let count = 0; count < 3; count++) log("warn", "plugin sdk dispatch failed", { pluginId: "buddy", route: "pet.speak", reason: "unavailable" });
+  assert.equal(entries.length, 6, "failures with no recovery signal should all be logged");
+}
+
+{
+  const { entries, log, succeed } = createHarness();
+  const failBubble = (overrides: Record<string, unknown> = {}) => log("warn", "plugin sdk dispatch failed", {
+    pluginId: "buddy", route: "ui.bubble", reason: "No visible, available companion presenter.", ...overrides,
+  });
+  failBubble();
+  failBubble();
+  failBubble();
+  assert.equal(entries.length, 1, "a plugin retrying while no pet is visible should not fill the log");
+  failBubble({ reason: "Plugin active bubble quota exceeded." });
+  failBubble({ route: "ui.alert" });
+  assert.equal(entries.length, 3, "different bubble failures should each be logged at once");
+
+  succeed();
+  failBubble();
+  assert.equal(entries.length, 4, "a network success should not bring a bubble failure back");
+
+  log("info", "plugin bubble recovered", { pluginId: "other" });
+  failBubble();
+  assert.equal(entries.length, 5, "another plugin's recovery should not bring a bubble failure back");
+
+  log("info", "plugin bubble recovered", { pluginId: "buddy" });
+  assert.equal(entries.at(-1)?.fields?.skippedLines, 4, "a recovery should say how many failures were left out");
+  failBubble();
+  assert.equal(entries.length, 7, "a bubble failure after a recovery should be logged at once");
 }
 
 {
