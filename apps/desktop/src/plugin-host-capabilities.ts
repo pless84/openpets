@@ -5,6 +5,7 @@ import { basename, extname, join } from "node:path";
 import { app, clipboard, dialog, nativeTheme, net, Notification } from "electron";
 
 import { getCarrierSessionTarget } from "./default-pet-chat.js";
+import { waitForPluginPresenter } from "./plugin-companion-readiness.js";
 import { requirePluginCompanionTarget, resolvePluginCompanionIdentity } from "./plugin-companion-target.js";
 import { getActiveLocaleLang } from "./i18n/index.js";
 import { debug, warn } from "./logger.js";
@@ -169,6 +170,11 @@ export function createElectronPluginHostCapabilities(userDataPath: string): Elec
     providerService,
     aiGateway,
     presentations: {
+      waitUntilReady: (pluginId, isWanted) => waitForPluginPresenter({
+        pluginId,
+        isWanted,
+        isShuttingDown: () => didShutdown,
+      }),
       resolve(pluginId, companionId) {
         const target = resolvePluginCompanionTarget(pluginId, companionId);
         return target ? { companionId: target.companionId, engine: getCompanionPresentation(target.window, target.companionId) } : null;

@@ -71,6 +71,7 @@ let pendingPetInstallLink: PetInstallLinkParseResult | null = null;
 /** Pet Studio "Add to OpenPets" downloads are small two-file packs. */
 const petInstallLinkMaxZipBytes = 25 * 1024 * 1024;
 let petDisplayCoordinator: PetDisplayCoordinator<Display> | null = null;
+let isQuitting = false;
 let stopCompanionRuntime: (() => void) | null = null;
 let stopCompanionAssistantSelection: (() => void) | null = null;
 let stopFullscreenUiRefresh: (() => void) | null = null;
@@ -172,6 +173,7 @@ if (!gotSingleInstanceLock) {
       return managerCheckInService?.stop() ?? Promise.resolve();
     },
     stopPetDisplayCoordinator: () => {
+      isQuitting = true;
       shutdownPetFetch();
       stopFullscreenUiRefresh?.();
       stopFullscreenUiRefresh = null;
@@ -435,12 +437,8 @@ if (!gotSingleInstanceLock) {
       warn("remote", "remote control listener unavailable");
     }
     refreshTrayMenu();
-    const pluginStartup = (async () => {
-      const service = pluginService;
-      await service.start();
-      await teamService?.start();
-      await managerCheckInService?.start();
-      const assistant = startPetAssistantHost(service, pluginCapabilities.secretsStore, {
+    const startAssistantHosts = () => {
+      const assistant = startPetAssistantHost(pluginService, pluginCapabilities.secretsStore, {
         // App state is host-owned and synchronous; the service snapshots this
         // profile before each turn.
         compositionProvider: () => ({ personality: getAppStateSnapshot().preferences.personality }),
@@ -456,6 +454,22 @@ if (!gotSingleInstanceLock) {
         void selectPetAssistantConversation(conversationStore.getConversationId(assistantCompanionId))
           .catch((error: unknown) => logError("app", "companion conversation switch failed", error));
       });
+    };
+    try {
+      // Capabilities are read per turn, so chat and Talk need not wait for plugins,
+      // which in turn wait for the pet.
+      startAssistantHosts();
+    } catch (error) {
+      logError("app", "assistant startup failed", error);
+    }
+    const pluginStartup = (async () => {
+      const service = pluginService;
+      await service.start();
+      // Plugins can wait a while for the pet; do not start services that quitting already stopped.
+      if (isQuitting) return;
+      await teamService?.start();
+      if (isQuitting) return;
+      await managerCheckInService?.start();
       const persistedPaths = service.getLocalSourcePaths();
       for (const path of paths) {
         const result = await service.loadLocalPath(path, { autoApprove: true });

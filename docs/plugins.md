@@ -69,6 +69,17 @@ Admission resolves the plugin's eligible assigned companion, then its eligible
 primary fallback. Hidden or unavailable companions are not revealed by ordinary
 output. Assignment changes affect new calls only, not existing session handles.
 
+A visible pet accepts plugin output only after it has committed its first
+appearance, and preparing Motion artwork can take tens of seconds. When the app
+starts, the runtime therefore holds each enabled plugin until its presenter is
+ready (`plugin-companion-readiness.ts`), so `start()` can restore a HUD or
+deliver an overdue reminder. A companion that is saved as hidden, paused, broken
+or away on the LAN holds nothing back. Disabling the plugin or quitting ends the
+wait, and a pet that never commits delays plugins for at most 60 seconds. The
+wait does not count against the JavaScript host's startup timeout. New
+settings saved during the wait apply when the plugin starts. Later enables,
+updates and configuration changes start the plugin at once.
+
 Classic and Motion use the same semantic presentation operations; plugins do
 not select clip files or implement another renderer. `capabilities()` describes
 the committed appearance, `perform()` requests a declared finite action, and

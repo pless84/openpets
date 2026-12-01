@@ -36,7 +36,7 @@ export type PetAssistantHostOptions = {
   readonly getConversationId: () => string;
 };
 
-/** Construct the host assistant only after the plugin runtime has started. */
+/** Construct the host assistant. Plugin capabilities are read per turn, so the runtime may still be starting. */
 export function startPetAssistantHost(pluginService: PluginService, secrets: PluginSecretsStore, options: PetAssistantHostOptions): PetAssistantService {
   if (assistantService) return assistantService;
   if (stopping) throw new Error("Pet Assistant shutdown is in progress.");

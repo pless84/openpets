@@ -53,6 +53,7 @@ export class PluginRuntime {
   readonly #onPluginRuntimeError?: PluginRuntimeOptions["onPluginRuntimeError"];
   readonly #slots = new Map<string, PluginRuntimeSlot>();
   readonly #reloads = new Map<string, Promise<void>>();
+  readonly #awaitingPresenter = new Map<string, () => boolean>();
   #active = false;
 
   constructor(options: PluginRuntimeOptions) {
@@ -72,7 +73,8 @@ export class PluginRuntime {
   async start(): Promise<void> {
     logPluginDiagnostic(this.#logger, "debug", "plugin runtime start", { phase: "begin" });
     this.#active = true;
-    await this.reloadAll();
+    await this.#cancelAll();
+    await Promise.all(this.#stateStore.listRecords().map((record) => this.#queue(record.id, () => this.#startWhenPresenterReady(record))));
     logPluginDiagnostic(this.#logger, "debug", "plugin runtime start", { phase: "success" });
   }
 
@@ -111,13 +113,42 @@ export class PluginRuntime {
   resyncSchedules(): void { this.#sdkBridge.resyncSchedules(); }
 
   async reloadAll(): Promise<void> {
-    await Promise.all([...this.#slots.keys()].map((id) => this.#cancelPlugin(id)));
+    await this.#cancelAll();
     await Promise.all(this.#stateStore.listRecords().map((record) => this.reloadPlugin(record.id)));
   }
 
   async reloadPlugin(id: string): Promise<void> {
+    // A plugin still waiting to start reads its current files and settings when it does.
+    if (this.#awaitingPresenter.get(id)?.()) return;
+    await this.#queue(id, () => this.#reloadPlugin(id));
+  }
+
+  async #cancelAll(): Promise<void> {
+    await Promise.all([...this.#slots.keys()].map((id) => this.#cancelPlugin(id)));
+  }
+
+  /** Only the runtime's own start waits for a presenter; later reloads must not hold up their caller. */
+  async #startWhenPresenterReady(record: PluginStateRecord): Promise<void> {
+    const generation = this.#slotFor(record.id).generation;
+    const isWanted = () => this.#canCommitReload(record, generation);
+    const waitUntilReady = this.#capabilities?.presentations?.waitUntilReady;
+    if (waitUntilReady && isWanted()) {
+      this.#awaitingPresenter.set(record.id, isWanted);
+      try {
+        // Outside the JS host's startup timeout: preparing a pet can take longer than that.
+        await waitUntilReady(record.id, isWanted);
+        // Whatever ended the wait early (disable, replacement, stop) decides what runs next.
+        if (!isWanted()) return;
+      } finally {
+        this.#awaitingPresenter.delete(record.id);
+      }
+    }
+    await this.#reloadPlugin(record.id);
+  }
+
+  async #queue(id: string, reload: () => Promise<void>): Promise<void> {
     const previous = this.#reloads.get(id) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(() => this.#reloadPlugin(id));
+    const current = previous.catch(() => undefined).then(reload);
     this.#reloads.set(id, current);
     try {
       await current;
