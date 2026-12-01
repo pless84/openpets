@@ -16,9 +16,44 @@ let selectedChatWindow: BrowserWindow | null = null;
 let lastAway = false;
 const borrows = new Map<string, Set<symbol>>();
 const canonicalVisibility = new Map<string, boolean>();
+/** Hidden primaries that external activity brought back; never persisted. */
+const shownByActivity = new Set<string>();
+const desktopVisibilityListeners = new Set<() => void>();
 
 function findCompanion(id: string): CompanionRecord | undefined {
   return getCompanionSnapshot().companions.find((record) => record.id === id);
+}
+
+/** Whether a companion belongs on the desktop, by saved choice or external activity. */
+export function isCompanionOnDesktop(record: Pick<CompanionRecord, "id" | "visible">): boolean {
+  return record.visible || shownByActivity.has(record.id);
+}
+
+/** The companion snapshot with activity-shown companions reported as visible. */
+export function getDesktopCompanionSnapshot(): CompanionSnapshot {
+  return withDesktopVisibility(getCompanionSnapshot());
+}
+
+function withDesktopVisibility(snapshot: CompanionSnapshot): CompanionSnapshot {
+  return {
+    ...snapshot,
+    companions: snapshot.companions.map((record) => ({ ...record, visible: isCompanionOnDesktop(record) })),
+  };
+}
+
+/** Notified when external activity, or undoing it, changes a companion's desktop visibility. */
+export function subscribeDesktopVisibility(listener: () => void): () => void {
+  desktopVisibilityListeners.add(listener);
+  return () => desktopVisibilityListeners.delete(listener);
+}
+
+function notifyDesktopVisibility(): void {
+  for (const listener of desktopVisibilityListeners) listener();
+}
+
+/** Forget that activity showed this companion; its saved visibility applies again. */
+export function clearShownByActivity(companionId: string): void {
+  if (shownByActivity.delete(companionId)) notifyDesktopVisibility();
 }
 
 function selectChatWindow(window: BrowserWindow | null): void {
@@ -51,11 +86,31 @@ function createPool(): Pool {
         recordPosition: (position, displayKey) => setCompanionDesktopPosition(companionId, position, displayKey),
         resetPosition: (position) => setCompanionDesktopPosition(companionId, position),
         setVisibleIntent: (visible) => {
-          if (!visible) borrows.delete(companionId);
+          if (!visible) {
+            borrows.delete(companionId);
+            clearShownByActivity(companionId);
+          }
           if (currentRecord()) updateCompanion(companionId, { visible });
         },
         getVisibleIntent: () => currentRecord()?.visible ?? false,
-        shouldShowForExternalEvent: (_visible, paused) => !paused && (currentRecord()?.visible ?? false),
+        isOnDesktop: () => {
+          const current = currentRecord();
+          return current !== undefined && isCompanionOnDesktop(current);
+        },
+        shouldShowForExternalEvent: (_visible, paused) => {
+          const current = currentRecord();
+          if (paused || !current) return false;
+          // Activity is an explicit display trigger; saved visibility only controls startup.
+          return current.visible || isSelected();
+        },
+        noteExternalShow: () => {
+          const current = currentRecord();
+          if (!current || current.visible || !isSelected() || shownByActivity.has(companionId)) return;
+          shownByActivity.add(companionId);
+          reconcileCompanionCarriers(getCompanionSnapshot(), lastAway);
+          notifyDesktopVisibility();
+        },
+        noteTemporaryHide: () => clearShownByActivity(companionId),
         bindChatWindow: (window) => {
           if (isSelected()) selectChatWindow(window);
         },
@@ -92,8 +147,12 @@ export function reconcileCompanionCarriers(snapshot: CompanionSnapshot, away: bo
   for (const id of canonicalVisibility.keys()) {
     if (!presentIds.has(id)) canonicalVisibility.delete(id);
   }
+  for (const id of shownByActivity) {
+    if (id !== snapshot.primaryCompanionId) shownByActivity.delete(id);
+  }
   for (const record of snapshot.companions) {
     if (canonicalVisibility.get(record.id) === true && !record.visible) borrows.delete(record.id);
+    if (record.visible) shownByActivity.delete(record.id);
     canonicalVisibility.set(record.id, record.visible);
   }
   for (const id of borrows.keys()) {
@@ -105,7 +164,7 @@ export function reconcileCompanionCarriers(snapshot: CompanionSnapshot, away: bo
   const effectiveSnapshot: CompanionSnapshot = {
     ...snapshot,
     companions: snapshot.companions.map((record) =>
-      borrows.has(record.id) && !record.visible ? { ...record, visible: true } : record),
+      !record.visible && (borrows.has(record.id) || isCompanionOnDesktop(record)) ? { ...record, visible: true } : record),
   };
   pool ??= createPool();
   pool.reconcile(effectiveSnapshot, away);
@@ -178,6 +237,7 @@ export function disposeCompanionCarriers(): void {
   try {
     borrows.clear();
     canonicalVisibility.clear();
+    shownByActivity.clear();
     pool.dispose();
     pool = undefined;
     lastAway = false;

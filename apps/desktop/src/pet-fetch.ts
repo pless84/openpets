@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { screen, type BrowserWindow } from "electron";
 import { getMotionOutfitBindings } from "@open-pets/pet-format/motion";
 import { getAppStateSnapshot, getCompanionSnapshot } from "./app-state.js";
-import { getCompanionCarrier } from "./companion-carriers.js";
+import { getCompanionCarrier, isCompanionOnDesktop } from "./companion-carriers.js";
 import { getEffectiveConfinementBounds } from "./confinement-manager.js";
 import { t } from "./i18n/index.js";
 import { info, warn } from "./logger.js";
@@ -32,7 +32,7 @@ let generation = 0;
 function target(petId: string): { companionId: string; window: BrowserWindow } | undefined {
   const state = getAppStateSnapshot();
   const companion = getCompanionSnapshot().companions.find((item) => item.petId === petId);
-  if (!companion?.visible || !state.pets.installed.some((pet) => pet.id === petId && !pet.broken)) return undefined;
+  if (!companion || !isCompanionOnDesktop(companion) || !state.pets.installed.some((pet) => pet.id === petId && !pet.broken)) return undefined;
   const window = getCompanionCarrier(companion.id)?.getDefaultPetWindowForPlugins();
   if (!window || window.isDestroyed() || !window.isVisible()) return undefined;
   return { companionId: companion.id, window };

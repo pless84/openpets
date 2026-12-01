@@ -885,11 +885,18 @@ windows on every change, including install, removal and primary selection.
 Uninstalling a pet removes its companion's carrier; plugin data is untouched.
 Carriers take part in display recovery and in the pet context menu (size, flip,
 outfit) like every other pet owner. Right-click a companion and choose **Hide
-{name}** to hide it; it stays hidden after restart until shown again. Companions
+{name}** to hide it; a hidden companion is not opened at launch. Companions
 support installed native Pet Activities with the same per-pet opt-ins and
 idle/appearance rules. The agent pet pool skips any pet that is already a visible
 companion; explicit agent requests borrow the existing companion carrier instead of
 opening a second window for the same pet.
+
+Agent activity also shows a hidden primary companion, unless it is paused; so do
+other external messages such as remote control, mirrored notifications and manager
+check-ins. Plugin bubbles do not. It stays on the desktop, available to plugins, until it is
+hidden, its window is closed, another companion becomes primary, or OpenPets quits.
+This is kept in memory by `companion-carriers.ts`: saved visibility, and so
+open-on-launch, does not change. Other hidden companions stay hidden.
 
 ### Plugin subsystem
 

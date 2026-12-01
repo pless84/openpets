@@ -92,7 +92,10 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
     resetPosition: noop,
     setVisibleIntent: noop,
     getVisibleIntent: () => true,
+    isOnDesktop: () => true,
     shouldShowForExternalEvent: (_visible, paused) => !paused,
+    noteExternalShow: noop,
+    noteTemporaryHide: noop,
     bindChatWindow: (window) => { selectedChat = window; },
     collapseChatWindow: noop,
     unbindChatWindow: (window) => { if (selectedChat === window) selectedChat = null; },
@@ -159,5 +162,29 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
   assert.deepEqual(closed.sort(), ["current", "pinned", "queued"]);
   assert.equal(windows.length, windowCount);
   assert.equal(windows.at(-1)?.destroyed, true);
+  let shownByActivity = 0;
+  let closedByUser = 0;
+  const hiddenPrimary = createPetController({
+    ...makePort("a", 40),
+    getVisibleIntent: () => false,
+    noteExternalShow: () => { shownByActivity += 1; },
+    noteTemporaryHide: () => { closedByUser += 1; },
+  });
+  assert.equal(hiddenPrimary.applyExternalPetReaction("thinking").shown, true);
+  assert.equal(shownByActivity, 1);
+  windows.at(-1)?.emit("close", { preventDefault: noop });
+  assert.equal(hiddenPrimary.isDefaultPetVisible(), false);
+  assert.equal(closedByUser, 1);
+  hiddenPrimary.destroyDefaultPet();
+
+  let onDesktop = true;
+  const withBubble = createPetController({ ...makePort("a", 50), isOnDesktop: () => onDesktop });
+  const bubble = withBubble.defaultPetBubbleArbiter.show("hud", { text: "1", priority: "normal", pin: true }, callbacks);
+  assert.equal(withBubble.isDefaultPetVisible(), true);
+  withBubble.hideDefaultPet();
+  onDesktop = false;
+  await bubble.update({ text: "2", priority: "normal", pin: true });
+  assert.equal(withBubble.isDefaultPetVisible(), false, "a bubble update must not undo a hide");
+  withBubble.destroyDefaultPet();
   assert.throws(() => third.defaultPetBubbleArbiter.show("late", { text: "late", priority: "normal" }, makeCallbacks("late")), /disposed/);
 }

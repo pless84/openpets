@@ -297,7 +297,7 @@ main.ts/settings → i18n.setLocaleFromPreference(system/user locale)
 - `pet-carrier-surface.ts`: Window-bound panel/session state, geometry transitions and disposal through injected native operations; assistant subscriptions and IPC remain outside this owner.
 - `companion-carrier.ts`: Instance-owned native window, bubble/transient presentation, voice feedback, movement and terminal cleanup through explicit identity/lifecycle ports.
 - `companion-carrier-pool.ts`: Pure UUID-keyed carrier identity, eligibility, selection and reentrant reconciliation.
-- `companion-carriers.ts`: App-state adapter for the sole persistent pool, pinned position/visibility writes and selected-only chat binding. Default/pinned modules are non-owning facades.
+- `companion-carriers.ts`: App-state adapter for the sole persistent pool, pinned position/visibility writes and selected-only chat binding. Also tracks the hidden primary shown by external activity (in memory only). Default/pinned modules are non-owning facades.
 - `companion-presentation.ts`: Per-carrier semantic operation tokens, fixed host/plugin priority, finite queues, absolute deadlines, watchdogs and invalidation.
 - `pet-window-companion-presentation.ts`: Window-owned adapter for semantic delivery, committed appearance changes, interaction blocking and fail-closed renderer loss.
 - `plugin-sdk-companion.ts`: Generation-owned SDK state handles and semantic invocation routing through the injected presentation provider.

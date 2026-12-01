@@ -73,9 +73,9 @@ A visible pet accepts plugin output only after it has committed its first
 appearance, and preparing Motion artwork can take tens of seconds. When the app
 starts, the runtime therefore holds each enabled plugin until its presenter is
 ready (`plugin-companion-readiness.ts`), so `start()` can restore a HUD or
-deliver an overdue reminder. A companion that is saved as hidden, paused, broken
-or away on the LAN holds nothing back. Disabling the plugin or quitting ends the
-wait, and a pet that never commits delays plugins for at most 60 seconds. The
+deliver an overdue reminder. A companion that is hidden and not brought back
+by activity, or is paused, broken or away on the LAN, holds nothing back. Disabling the
+plugin or quitting ends the wait, and a pet that never commits delays plugins for at most 60 seconds. The
 wait does not count against the JavaScript host's startup timeout. New
 settings saved during the wait apply when the plugin starts. Later enables,
 updates and configuration changes start the plugin at once.

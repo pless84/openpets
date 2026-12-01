@@ -35,7 +35,7 @@ import { classifyPluginError } from "./plugin-diagnostics.js";
 import { openExternalUrl } from "./external-url-opener.js";
 import { getAppStateSnapshot, subscribeCompanions } from "./app-state.js";
 import { resolvePluginCompanionTarget } from "./plugin-companion-target.js";
-import { getCompanionCarrier } from "./companion-carriers.js";
+import { getCompanionCarrier, getDesktopCompanionSnapshot, isCompanionOnDesktop, subscribeDesktopVisibility } from "./companion-carriers.js";
 import { getCommittedCompanionAppearance, getCompanionPresentation, invalidateCompanionPresentationOwner } from "./pet-window.js";
 import { readSafePluginManifest } from "./plugin-manifest-reader.js";
 import { resolveTrustedPluginSprite } from "./plugin-assets.js";
@@ -123,7 +123,7 @@ export function createElectronPluginHostCapabilities(userDataPath: string): Elec
             || target.carrier.getDefaultPetWindowForPlugins() !== target.window) return false;
           const state = getAppStateSnapshot();
           const record = state.companions.companions.find((item) => item.id === target.companionId);
-          return record?.visible === true
+          return record !== undefined && isCompanionOnDesktop(record)
             && state.pets.installed.some((pet) => pet.id === record.petId && !pet.broken)
             && getCommittedCompanionAppearance(target.window, target.companionId)?.capabilities.appearanceRevision === target.appearanceRevision;
         },
@@ -165,6 +165,13 @@ export function createElectronPluginHostCapabilities(userDataPath: string): Elec
     if (activeCapabilities === capabilities) activeCapabilities = null;
   };
 
+  const listPresentedCompanions = () => getDesktopCompanionSnapshot().companions.map((record) => ({
+    companionId: record.id,
+    petId: record.petId,
+    name: record.displayName,
+    visible: record.visible,
+  }));
+
   const capabilities: ElectronPluginHostCapabilities = {
     secretsStore,
     providerService,
@@ -180,15 +187,15 @@ export function createElectronPluginHostCapabilities(userDataPath: string): Elec
         return target ? { companionId: target.companionId, engine: getCompanionPresentation(target.window, target.companionId) } : null;
       },
       resolveIdentity: resolvePluginCompanionIdentity,
-      list() {
-        return getAppStateSnapshot().companions.companions.map((record) => ({
-          companionId: record.id, petId: record.petId, name: record.displayName, visible: record.visible,
-        }));
-      },
+      list: listPresentedCompanions,
       onChange(handler) {
-        return subscribeCompanions((snapshot) => handler(snapshot.companions.map((record) => ({
-          companionId: record.id, petId: record.petId, name: record.displayName, visible: record.visible,
-        }))));
+        const notify = () => handler(listPresentedCompanions());
+        const unsubscribeCompanions = subscribeCompanions(notify);
+        const unsubscribeVisibility = subscribeDesktopVisibility(notify);
+        return () => {
+          unsubscribeCompanions();
+          unsubscribeVisibility();
+        };
       },
       invalidateOwner: invalidateCompanionPresentationOwner,
     },

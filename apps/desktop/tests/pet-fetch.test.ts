@@ -29,7 +29,7 @@ const mocks: Record<string, string> = {
     export const getAppStateSnapshot = () => ({pets:{installed:[{id:"a"},{id:"b"}]}});
     export const getCompanionSnapshot = () => ({companions:[{id:"a",petId:"a",visible:true},{id:"b",petId:"b",visible:true}]});
   `,
-  "./companion-carriers.js": `export const getCompanionCarrier = id => ({getDefaultPetWindowForPlugins: () => globalThis.__fetchHost.windows[id]});`,
+  "./companion-carriers.js": `export const isCompanionOnDesktop = item => item.visible; export const getCompanionCarrier = id => ({getDefaultPetWindowForPlugins: () => globalThis.__fetchHost.windows[id]});`,
   "./confinement-manager.js": `export const getEffectiveConfinementBounds = () => globalThis.__fetchHost.confinement;`,
   "./pet-window.js": `export const getPetFetchBody = () => ({assets:{metadata:{version:2},ballUrls:{"ball.webp":"file:///ball.webp"}},outfitId:"default"});`,
   "./logger.js": `export const info = () => {}; export const warn = () => {};`,

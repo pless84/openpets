@@ -38,7 +38,12 @@ export interface PetControllerPort {
   readonly resetPosition: (position: Point) => void;
   readonly setVisibleIntent: (visible: boolean) => void;
   readonly getVisibleIntent: () => boolean;
+  /** On the desktop now, by saved choice or by agent activity. */
+  readonly isOnDesktop: () => boolean;
   readonly shouldShowForExternalEvent: (visible: boolean, paused: boolean) => boolean;
+  /** Keeps an externally shown pet on screen across later companion syncs. */
+  readonly noteExternalShow: () => void;
+  readonly noteTemporaryHide: () => void;
   readonly bindChatWindow: (window: BrowserWindow) => void;
   readonly collapseChatWindow: (window: BrowserWindow) => void;
   readonly unbindChatWindow: (window: BrowserWindow) => void;
@@ -105,7 +110,8 @@ export function createPetController(port: PetControllerPort) {
         }
       }
       debug("pet.default", "plugin bubble slot", { slot, token: content?.token ?? null, pluginId: content?.pluginId });
-      if (content) showDefaultPetForExternalEvent();
+      // A bubble update must not bring back a pet the user has hidden.
+      if (content && port.isOnDesktop()) showDefaultPetForExternalEvent();
       refreshDefaultPetContent();
     },
   };
@@ -147,6 +153,7 @@ export function createPetController(port: PetControllerPort) {
   }
 
   function hideDefaultPetTemporarily(): void {
+    port.noteTemporaryHide();
     if (hideDefaultPetWindow()) {
       refreshTrayMenuAfterVisibilityChange();
     }
@@ -176,7 +183,7 @@ export function createPetController(port: PetControllerPort) {
       showDefaultPetWindow("user");
     }
     if (primary.visible && !away && isDefaultPetVisible()) {
-      motionSetRoaming(port.motionHandleId, getDefaultPetWindowForPlugins, primary.roamingEnabled && port.getVisibleIntent());
+      motionSetRoaming(port.motionHandleId, getDefaultPetWindowForPlugins, primary.roamingEnabled && port.isOnDesktop());
     }
     if (changedPrimary || previous?.displayName !== primary.displayName || JSON.stringify(previous?.personality) !== JSON.stringify(primary.personality)) {
       refreshDefaultPetContent();
@@ -609,6 +616,7 @@ export function createPetController(port: PetControllerPort) {
       return;
     }
 
+    port.noteExternalShow();
     showDefaultPetWindow("external-event");
   }
 

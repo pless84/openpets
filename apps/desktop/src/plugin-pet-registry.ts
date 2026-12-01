@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
 import { getAppStateSnapshot } from "./app-state.js";
-import { getCompanionCarrier, listCompanionCarriers } from "./companion-carriers.js";
+import { getCompanionCarrier, isCompanionOnDesktop, listCompanionCarriers } from "./companion-carriers.js";
 import { defaultPetWindowSize, getDefaultPetInitialPosition, type Point } from "./display.js";
 import { motionCancelMove, motionClearOwner, motionClearAutomaticMovementForOwner, motionMoveTo, motionSetAutomaticMovement, motionSetFollowCursor, motionSetPhysics, type MotionOwner, type WindowAccessor } from "./pet-motion-engine.js";
 import { isPetWindowDragging, setPetWindowScale } from "./pet-window.js";
@@ -82,7 +82,7 @@ export function getPluginPetState(id: string): PluginPetState {
   const size = window && !window.isDestroyed() ? window.getSize() : [defaultPetWindowSize.width, defaultPetWindowSize.height];
   const [x, y] = position;
   const [width, height] = size;
-  return { position: { x, y }, bounds: { x, y, width, height }, visible: record.visible, dragging: window && !window.isDestroyed() ? isPetWindowDragging(window) : false };
+  return { position: { x, y }, bounds: { x, y, width, height }, visible: isCompanionOnDesktop(record), dragging: window && !window.isDestroyed() ? isPetWindowDragging(window) : false };
 }
 
 /** Each loop belongs to its subscriptions and is retired when its window closes. */
@@ -96,7 +96,7 @@ export function onPluginPetTick(id: string, handler: (dtMs: number) => void): ()
     const entry: TickLoop = { window, subscribers, onClosed, lastAt: Date.now(), timer: setInterval(() => {
       const now = Date.now();
       const record = getAppStateSnapshot().companions.companions.find((item) => item.id === id);
-      if (window.isDestroyed() || getCompanionCarrier(id) !== carrier || !record?.visible || carrier.getDefaultPetPaused() || isPetWindowDragging(window)) { entry.lastAt = now; return; }
+      if (window.isDestroyed() || getCompanionCarrier(id) !== carrier || !record || !isCompanionOnDesktop(record) || carrier.getDefaultPetPaused() || isPetWindowDragging(window)) { entry.lastAt = now; return; }
       const dt = now - entry.lastAt;
       entry.lastAt = now;
       for (const subscriber of entry.subscribers) { try { subscriber(dt); } catch { /* subscribers are isolated */ } }

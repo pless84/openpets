@@ -19,6 +19,7 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
   });
   let companions = { primary: makeCompanion("primary"), assigned: makeCompanion("assigned") };
   let away = false;
+  let shownByActivity = new Set<string>();
   let shuttingDown = false;
   let carriersDisposed = false;
   const find = (id: string) => id === "primary" ? companions.primary : companions.assigned;
@@ -34,6 +35,8 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
     mock.module(new URL(`../src/${name}.js`, import.meta.url), { namedExports });
   stub("app-state", { getAppStateSnapshot: getState });
   stub("companion-carriers", {
+    isCompanionOnDesktop: (record: { readonly id: string; readonly visible: boolean }) =>
+      record.visible || shownByActivity.has(record.id),
     getCompanionCarrier: (id: string) => carriersDisposed ? undefined : {
       getDefaultPetPaused: () => find(id).paused,
       getDefaultPetWindowForPlugins: () => find(id).window,
@@ -64,6 +67,7 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
   const reset = (): void => {
     companions = { primary: makeCompanion("primary"), assigned: makeCompanion("assigned") };
     away = false;
+    shownByActivity = new Set();
   };
 
   // A visible pet can take tens of seconds to prepare its artwork.
@@ -73,6 +77,17 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
   companions.primary.committed = true;
   await advance(1_000);
   assert.equal(untilCommitted.settled, true);
+
+  // A hidden pet that external activity brought back is on its way too.
+  reset();
+  companions.primary.record.visible = false;
+  shownByActivity.add("primary");
+  const untilActivityPetCommitted = begin();
+  await advance(1_000);
+  assert.equal(untilActivityPetCommitted.settled, false);
+  companions.primary.committed = true;
+  await advance(1_000);
+  assert.equal(untilActivityPetCommitted.settled, true);
 
   // A pet that will not present anything must not hold plugins back.
   for (const makeUnavailable of [

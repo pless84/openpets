@@ -2,7 +2,7 @@ import type { BrowserWindow } from "electron";
 import type { ResolvedCompanionAppearance } from "@open-pets/pet-format/companion";
 
 import { getAppStateSnapshot, type OpenPetsStateV1 } from "./app-state.js";
-import { getCompanionCarrier } from "./companion-carriers.js";
+import { getCompanionCarrier, isCompanionOnDesktop } from "./companion-carriers.js";
 import type { CompanionRecord, CompanionSnapshot } from "./companion-state.js";
 import { getCommittedCompanionAppearance } from "./pet-window.js";
 
@@ -48,7 +48,7 @@ export function resolvePluginCompanionTarget(pluginId: string, petId: string | n
   const state = getAppStateSnapshot();
   for (const companionId of candidateIds(state.companions, pluginId, petId)) {
     const record = installedCompanion(state, companionId);
-    if (!record?.visible) continue;
+    if (!record || !isCompanionOnDesktop(record)) continue;
     const carrier = getCompanionCarrier(companionId);
     if (!carrier || carrier.getDefaultPetPaused()) continue;
     const window = carrier.getDefaultPetWindowForPlugins();

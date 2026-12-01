@@ -172,11 +172,6 @@ export function deriveDisplayKey(bounds: { readonly x: number; readonly y: numbe
   return `${bounds.x},${bounds.y},${bounds.width}x${bounds.height}`;
 }
 
-export function shouldShowDefaultPetForExternalEvent(_visible: boolean, _openOnLaunch: boolean, paused: boolean): boolean {
-  // Agent activity is an explicit display trigger; open-on-launch only controls startup.
-  return !paused;
-}
-
 /**
  * Normalize the petConfinementEnabled preference value.
  * Default is true (confinement on). Non-boolean values fall back to the default.

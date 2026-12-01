@@ -34,7 +34,11 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
   const stub = (name: string, namedExports: Record<string, unknown>) =>
     mock.module(new URL(`../src/${name}.js`, import.meta.url), { namedExports });
   stub("app-state", { getAppStateSnapshot: () => state });
-  stub("companion-carriers", { getCompanionCarrier: (id: string) => carriers[id] });
+  const shownByActivity = new Set<string>();
+  stub("companion-carriers", {
+    getCompanionCarrier: (id: string) => carriers[id],
+    isCompanionOnDesktop: (item: { id: string; visible: boolean }) => item.visible || shownByActivity.has(item.id),
+  });
   stub("pet-window", {
     getCommittedCompanionAppearance: (_window: unknown, id: string) =>
       committed ? { capabilities: { appearanceRevision: `revision-${id}` } } : null,
@@ -55,6 +59,9 @@ if (!process.execArgv.includes("--experimental-test-module-mocks")) {
   assert.equal(requirePluginCompanionTarget("plugin").companionId, "primary");
   assert.equal(resolvePluginCompanionIdentity("plugin", null), "secondary");
   assert.equal(resolvePluginCompanionTarget("plugin", "secondary"), null);
+  shownByActivity.add("secondary");
+  assert.equal(resolvePluginCompanionTarget("plugin", "secondary")?.companionId, "secondary");
+  shownByActivity.clear();
   records[1]!.visible = true;
   paused = true;
   assert.equal(requirePluginCompanionTarget("plugin").companionId, "primary");

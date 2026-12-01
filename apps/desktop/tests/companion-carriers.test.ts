@@ -191,11 +191,77 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
   removedBorrow.release();
   assert.equal(adapter.getCompanionCarrier("b"), undefined);
 
+  // Agent activity brings the hidden primary back without changing its saved visibility.
+  const primaryRecord = () => {
+    const found = snapshot.companions.find((item) => item.id === "a");
+    assert.ok(found);
+    return found;
+  };
+  const hidePrimary = () => {
+    ports.get("a")?.setVisibleIntent(false);
+    adapter.reconcileCompanionCarriers(snapshot, false);
+  };
+  const announceExternalShow = () => {
+    assert.equal(ports.get("a")?.shouldShowForExternalEvent(false, false), true);
+    ports.get("a")?.noteExternalShow();
+  };
+  let visibilityChanges = 0;
+  const unsubscribeVisibility = adapter.subscribeDesktopVisibility(() => { visibilityChanges += 1; });
+  hidePrimary();
+  assert.equal(effectiveVisibility.get("a"), false);
+  assert.equal(ports.get("a")?.shouldShowForExternalEvent(false, true), false, "a paused pet stays hidden");
+  assert.equal(adapter.isCompanionOnDesktop(primaryRecord()), false);
+  announceExternalShow();
+  assert.equal(effectiveVisibility.get("a"), true, "showing syncs the companion at once");
+  assert.equal(visibilityChanges, 1);
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), true, "a later state change must not hide the pet again");
+  assert.equal(adapter.isCompanionOnDesktop(primaryRecord()), true);
+  assert.equal(primaryRecord().visible, false);
+  assert.equal(adapter.getDesktopCompanionSnapshot().companions[0]?.visible, true);
+
+  // Hiding wins until the next activity, even though the saved value was already hidden.
+  hidePrimary();
+  assert.equal(effectiveVisibility.get("a"), false);
+  announceExternalShow();
+  ports.get("a")?.noteTemporaryHide();
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), false, "closing the window must survive a later state change");
+
+  // Hiding from the Companions page works although the saved value is already hidden.
+  announceExternalShow();
+  visibilityChanges = 0;
+  adapter.clearShownByActivity("a");
+  adapter.clearShownByActivity("a");
+  assert.equal(visibilityChanges, 1);
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), false);
+
+  // Showing and then hiding from the Companions page clears the activity mark.
+  announceExternalShow();
+  updateCompanion("a", { visible: true });
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  updateCompanion("a", { visible: false });
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), false);
+
+  // Only the current primary is shown this way.
+  announceExternalShow();
+  snapshot = { ...snapshot, primaryCompanionId: "b", companions: [...snapshot.companions, { ...record("b"), visible: false }] };
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), false, "a former primary goes back to its saved visibility");
+  assert.equal(ports.get("a")?.shouldShowForExternalEvent(false, false), false);
+  snapshot = { ...snapshot, primaryCompanionId: "a", companions: snapshot.companions.filter((item) => item.id !== "b") };
+  adapter.reconcileCompanionCarriers(snapshot, false);
+  assert.equal(effectiveVisibility.get("a"), false);
+  unsubscribeVisibility();
+  const destroyedBeforeDispose = destroyed.length;
+
   const lateBorrow = adapter.borrowCompanionForPet("pet-a");
   assert.ok(lateBorrow);
   adapter.disposeCompanionCarriers();
   adapter.disposeCompanionCarriers();
-  assert.deepEqual(destroyed, ["b", "a"]);
+  assert.deepEqual(destroyed.slice(destroyedBeforeDispose), ["a"]);
   assert.equal(selectedWindow, null);
   assert.deepEqual(adapter.listCompanionCarriers(), []);
   lateBorrow.release();

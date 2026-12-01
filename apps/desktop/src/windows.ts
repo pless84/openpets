@@ -29,6 +29,7 @@ import { getRenderedOutfits, subscribeRenderedOutfits } from "./pet-wardrobe-ren
 import { getPetActivities, playPetActivity, readPetActivityPreview, setPetActivityEnabled } from "./pet-activities.js";
 import { installControlCenterPetActivitiesIpcHandlers } from "./control-center-pet-activities-ipc.js";
 import { installControlCenterCompanionsIpcHandlers } from "./control-center-companions-ipc.js";
+import { clearShownByActivity, getDesktopCompanionSnapshot, subscribeDesktopVisibility } from "./companion-carriers.js";
 import { ensureCompanion, getCompanionSnapshot, setPrimaryCompanion, updateCompanion, setPluginPresenter } from "./app-state.js";
 import { reconcileCompanionRuntime } from "./companion-runtime.js";
 import { installControlCenterAppLauncherIpcHandlers } from "./control-center-app-launcher-ipc.js";
@@ -274,13 +275,25 @@ export function installInternalUiHandlers(): void {
     playPetActivity,
   });
 
+  subscribeDesktopVisibility(broadcastDashboardRefresh);
   installControlCenterCompanionsIpcHandlers({
     registerHandle: (channel, handler) => ipcMain.handle(channel, handler),
     authorizeSender: (event) => assertAllowedSender(event, ["control-center"]),
-    getCompanionSnapshot,
-    setPrimaryCompanion: (id) => primaryCompanionSelection.setPrimary(id),
-    updateCompanion,
-    setPluginPresenter,
+    getCompanionSnapshot: getDesktopCompanionSnapshot,
+    setPrimaryCompanion: async (id) => {
+      await primaryCompanionSelection.setPrimary(id);
+      return getDesktopCompanionSnapshot();
+    },
+    updateCompanion: (id, patch) => {
+      // The saved value may already be hidden while activity keeps the pet on screen.
+      if (patch.visible === false) clearShownByActivity(id);
+      updateCompanion(id, patch);
+      return getDesktopCompanionSnapshot();
+    },
+    setPluginPresenter: (pluginId, id) => {
+      setPluginPresenter(pluginId, id);
+      return getDesktopCompanionSnapshot();
+    },
     isPluginInstalled: async (pluginId) =>
       (await getPluginService().getSnapshot()).plugins.some((plugin) => plugin.id === pluginId),
     afterPresenterMutation: broadcastDashboardRefresh,

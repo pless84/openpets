@@ -1,5 +1,5 @@
 import { getAppStateSnapshot } from "./app-state.js";
-import { getCompanionCarrier } from "./companion-carriers.js";
+import { getCompanionCarrier, isCompanionOnDesktop } from "./companion-carriers.js";
 import { isDefaultPetAwayForLan } from "./lan-controller.js";
 import { debug, warn } from "./logger.js";
 import { getPluginPresenterCandidates, resolvePluginCompanionTarget } from "./plugin-companion-target.js";
@@ -12,7 +12,7 @@ const maxWaitMs = 60_000;
 function isPreparing(companionId: string): boolean {
   const state = getAppStateSnapshot();
   const record = state.companions.companions.find((item) => item.id === companionId);
-  if (!record?.visible) return false;
+  if (!record || !isCompanionOnDesktop(record)) return false;
   if (!state.pets.installed.some((pet) => pet.id === record.petId && !pet.broken)) return false;
   if (companionId === state.companions.primaryCompanionId && isDefaultPetAwayForLan()) return false;
   const carrier = getCompanionCarrier(companionId);
