@@ -25,7 +25,9 @@ export interface ImageMetadata {
  * Adapter over a real decoder. `open` must use strict decoding, include animation
  * metadata, and enforce `limitInputPixels` before allocating decoded pixels.
  * `metadata` inspects the original image. `decode` must fully decode it, not
- * just parse headers. `decodeWithAlpha` fully decodes tightly packed, 8-bit
+ * just parse headers, unless the same bytes already passed a full decode under
+ * the same decoder and limit; call `metadata` first, since it enforces the limit
+ * either way. `decodeWithAlpha` fully decodes tightly packed, 8-bit
  * pixels in row-major order with alpha in the last channel; `channels` is the
  * number of bytes per pixel. All methods reject malformed/truncated inputs.
  */

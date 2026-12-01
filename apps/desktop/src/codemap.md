@@ -383,7 +383,7 @@ main.ts/settings → i18n.setLocaleFromPreference(system/user locale)
 - `pet-window-document.ts` / `pet-motion-render.ts`: Shared pet document/CSP envelope and focused Motion appearance markup adapter; window-local presentation generations remain outside rendering composition.
 - `pet-window-document-storage.ts`: Per-carrier document file ownership, stable for reloads and disposed after window teardown; serialized writes and generation checks remain in `pet-window.ts`.
 - `pet-motion-layout.ts`: Pure foot-anchored containment and CSS variables shared by initial Motion presentation, remembered scale overrides and committed native input geometry; fits logical display bounds without resizing source artwork.
-- `pet-motion-snapshot.ts`: Installed-revision validation and immutable clip/ball copies under the existing install lock, per-window pending/current ownership, byte authorization, and cleanup.
+- `pet-motion-snapshot.ts`: Installed-revision validation and immutable clip/ball copies under the existing install lock (reusing decode receipts for unchanged bytes), per-window pending/current ownership, byte authorization, and cleanup.
 - `pet-body-coordinator.cjs`: Renderer body arbitration for direct manipulation, plugin overrides, events, activities and context; phase completion, event settlement and restrained idle variation.
 - `pet-motion-player.cjs`: Named animated WebP clip decoding and canvas playback with native durations, authored clip pace and the user Motion speed multiplier (`setSpeed`, read from the document's `data-motion-speed`; `clipDurationMs` for coordinator deadline checks), first-frame commitment, current-frame alpha testing, pause, the shared accepted clip-byte ceiling, a separate bounded encoded cache and decoder/frame cleanup.
 - `pet-activities-types.ts` / `control-center-pet-activities-ipc.ts`: Clone-safe activity UI snapshot and authorized narrow get/enable/play IPC contracts.
@@ -438,7 +438,8 @@ main.ts/settings → i18n.setLocaleFromPreference(system/user locale)
 - `pet-install-transaction-protocol.ts`: Electron-free stable pet-install journal/schema, managed naming, topology classifiers, and recovery decision policy
 - `pet-install-transaction.ts`: Electron-free staged pet commit filesystem/side-effect orchestrator, canonical private-root/marker validation, per-ID lock, rollback execution, bounded cleanup warnings, and idempotent startup recovery
 - `pet-paths.ts`: Safe path resolution for pet directories
-- `pet-atlas-validation.ts`: Sharp decoder adapter for shared package atlas and activity validation.
+- `pet-atlas-validation.ts`: Sharp decoder adapter for shared package atlas and activity validation; binds decode receipts to exact bytes, pixel limit and decoder version.
+- `pet-decode-receipts.ts`: Bounded persisted receipts for images already fully decoded, stored beside (never inside) pet packages and shared by installation and Motion snapshots.
 - `@open-pets/pet-format/activities` and `/wardrobe`: Pure activity metadata and wardrobe/schedule contracts shared with other hosts.
 - `pet-wardrobe.ts`: Wardrobe owner — render-time outfit resolution for every pet window role, minute-aligned schedule timer that re-renders pets whose scheduled outfit changed, Control Center wardrobe snapshot, and validated preference updates (always-wear choice, user schedule, reset)
 - `pet-window-refresh.ts`: Re-renders every window showing one pet id across default, agent, plugin, LAN, and pinned roles after a per-pet presentation change (flip, outfit), or every pet window after a global one (speech bubble size)

@@ -10,7 +10,8 @@ import { validateDesktopPetPackageAssets } from "./pet-atlas-validation.js";
 import type { MotionBodyDescriptor } from "./pet-body-contract.js";
 import { withPetInstallLock } from "./pet-install-transaction.js";
 import { getPetDir } from "./pet-paths.js";
-import { warn } from "./logger.js";
+import { getPetDecodeReceipts } from "./pet-decode-receipts.js";
+import { debug, warn } from "./logger.js";
 
 export type InstalledPetSourceKind = "personal" | "team";
 
@@ -124,8 +125,12 @@ export function prepareInstalledMotionSnapshot(
     }
 
     const target = await mkdtemp(join(root, "snapshot-"));
+    const startedAt = Date.now();
     try {
-      const validated = await validateDesktopPetPackageAssets(directory, petPackage, { copyTo: target });
+      const validated = await validateDesktopPetPackageAssets(directory, petPackage, {
+        copyTo: target,
+        decodeReceipts: getPetDecodeReceipts(),
+      });
       if (validated.package.format !== "motion" || !("verifiedClips" in validated)) {
         throw new Error("Motion package validation returned a Classic package.");
       }
@@ -149,6 +154,11 @@ export function prepareInstalledMotionSnapshot(
       // A prepared snapshot that is never adopted must not leak for the session.
       snapshot.expiry = setTimeout(() => removeSnapshot(snapshot), 30_000);
       snapshot.expiry.unref();
+      debug("pet.window", "motion snapshot prepared", {
+        petId,
+        clips: Object.keys(urls).length,
+        elapsedMs: Date.now() - startedAt,
+      });
       return descriptor;
     } catch (error) {
       await rm(target, { recursive: true, force: true });

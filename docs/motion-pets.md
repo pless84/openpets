@@ -82,6 +82,22 @@ that a 1 GiB pet will run smoothly, nor permission to allocate unbounded decoded
 frames. These are safety ceilings, not measured performance budgets; authors
 need not reduce artwork quality to meet the former small byte limits.
 
+Full decoding dominates validation (about 23 s for the built-in pet's 58 clips on
+an M1 Max), so package installation and Motion snapshots do not repeat it for
+known bytes. After each successful decode the desktop saves a **decode receipt**: a
+SHA-256 over the encoded bytes, the pixel limit, the decode options and Sharp's
+bundled codec versions.
+`pet-atlas-validation.ts` skips only the pixel decode when the bytes it just read
+have a receipt. The inventory, regular-file, size, format, geometry, alpha, frame
+count and timing checks run every time, and the same buffer that was hashed is
+what gets copied into the private snapshot. Changed bytes, or an
+app update with a different codec version, decode again. Quitting midway keeps the
+finished images. Activity strips and Codex or Team imports always decode. `pet-decode-receipts.ts` owns the bounded
+`userData/pet-decode-receipts.json`; it sits outside every pet package, so
+artwork cannot vouch for itself, and an unreadable file counts as empty. Receipts
+trust the profile directory to the same degree as app state does. An install and
+its first snapshot together decode the artwork once.
+
 The accepted encoded-clip ceiling lives in the browser-safe Motion contract and
 is shared by package validation, authorized snapshot byte delivery and renderer
 playback. The renderer's 48 MiB encoded LRU cache is a separate retention budget:

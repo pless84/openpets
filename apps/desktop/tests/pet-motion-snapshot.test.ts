@@ -40,7 +40,9 @@ const lock = mock(`
     return result;
   }
 `);
-const logger = mock(`export function warn() {}`);
+const logger = mock(`export function debug() {}
+export function warn() {}`);
+const receipts = mock(`export function getPetDecodeReceipts() { return undefined; }`);
 const filesystem = mock(`
   export * from 'node:fs/promises';
   import { rm as originalRemove } from 'node:fs/promises';
@@ -57,6 +59,7 @@ register(mock(`
     ['./pet-paths.js', ${JSON.stringify(paths)}],
     ['./installed-pet-layout.js', ${JSON.stringify(installed)}],
     ['./pet-atlas-validation.js', ${JSON.stringify(validator)}],
+    ['./pet-decode-receipts.js', ${JSON.stringify(receipts)}],
     ['./pet-install-transaction.js', ${JSON.stringify(lock)}],
     ['./logger.js', ${JSON.stringify(logger)}],
   ]);

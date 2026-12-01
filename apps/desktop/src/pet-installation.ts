@@ -12,6 +12,7 @@ import { defaultPetZipLimits, detectPetZipFormat, extractPetZip as extractPetArc
 import { readBoundedRegularFile } from "@open-pets/pet-format/node/files";
 import { assertOutputPathInside, hasSupportedZipMagic } from "@open-pets/pet-format/node/paths";
 import { validateDesktopPetPackageAssets } from "./pet-atlas-validation.js";
+import { getPetDecodeReceipts } from "./pet-decode-receipts.js";
 import { assertInsideRoot, assertSafePetId, getPetsRoot } from "./pet-paths.js";
 import { assertNoUnresolvedPetInstallTransaction, createPetInstallCandidate, createPetInstallStagingCandidate, getCanonicalInstalledPetDir, runPetInstallTransaction, withPetInstallLock } from "./pet-install-transaction.js";
 
@@ -223,7 +224,10 @@ export async function installPetFromFolderWithResult(folderPath: string, expecte
   const candidate = await createPetInstallCandidate(petsRoot, metadata.id);
   try {
     assertInsideRoot(petsRoot, candidate);
-    await validateDesktopPetPackageAssets(sourceDir, petPackage, { copyTo: candidate });
+    await validateDesktopPetPackageAssets(sourceDir, petPackage, {
+      copyTo: candidate,
+      decodeReceipts: getPetDecodeReceipts(),
+    });
     await writeFile(join(candidate, "pet.json"), `${JSON.stringify(metadata, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
     const state = await runPetInstallTransaction({
       petsRoot,
@@ -364,7 +368,10 @@ async function validateExtractedPet(tempDir: string): Promise<PetPackage> {
   const parsedId = isRecord(parsed) && typeof parsed.id === "string" ? parsed.id : basename(tempDir);
   const petPackage = validatePetPackageMetadata(parsed, parsedId);
   assertSafePetId(petPackage.metadata.id);
-  await validateDesktopPetPackageAssets(tempDir, petPackage, { exactPackage: true });
+  await validateDesktopPetPackageAssets(tempDir, petPackage, {
+    exactPackage: true,
+    decodeReceipts: getPetDecodeReceipts(),
+  });
   return petPackage;
 }
 
