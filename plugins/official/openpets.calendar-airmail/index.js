@@ -16,6 +16,7 @@ const commandManagers = new WeakMap();
 
 const emptyState = () => ({ connected: false, occurrences: [], pending: [], delivered: [] });
 const nowIso = (time) => new Date(time).toISOString();
+const MENU_TITLE_LIMIT = 80;
 const text = (value, limit) => typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, limit) : "";
 const hash = (value, seed) => { let h = seed; for (let i = 0; i < value.length; i += 1) { h ^= value.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(36); };
 export const deliveryKey = (occurrence, offset) => `calendar.${hash(`${occurrence.eventId}\u0000${occurrence.startAt}`, 0x811c9dc5)}.${hash(`${occurrence.key}\u0000${occurrence.endAt}`, 0x9e3779b9)}.${offset}`;
@@ -67,9 +68,26 @@ async function updateTodayMenu(ctx, state, now = Date.now()) {
   if (!remaining.length) return ctx.ui.menu.setItems([]);
   const next = remaining[0];
   return ctx.ui.menu.setItems([
-    { id: "today-count", title: text(ctx.t("menu.todayCount", { count: remaining.length }), 160), enabled: false },
-    { id: "today-next", title: text(ctx.t("menu.todayNext", { title: text(next.title || next.eventId, 80), time: localTime(ctx, next.startAt), countdown: relativeCountdown(ctx, next.startAt, now) }), 200), enabled: false },
+    { id: "today-count", title: text(ctx.t("menu.todayCount", { count: remaining.length }), MENU_TITLE_LIMIT), enabled: false },
+    { id: "today-next", title: nextEventMenuTitle(ctx, next, now), enabled: false },
   ]);
+}
+/** The host rejects longer menu titles, so only the event title is shortened, keeping its time and countdown. */
+function nextEventMenuTitle(ctx, occurrence, now) {
+  const time = localTime(ctx, occurrence.startAt);
+  const countdown = relativeCountdown(ctx, occurrence.startAt, now);
+  const line = (title) => text(ctx.t("menu.todayNext", { title, time, countdown }), Infinity);
+  const title = text(occurrence.title || occurrence.eventId, MENU_TITLE_LIMIT);
+  const full = line(title);
+  if (full.length <= MENU_TITLE_LIMIT) return full;
+
+  // Measure with a one-character title, since an empty one would collapse a space.
+  const titleBudget = MENU_TITLE_LIMIT - line("x").length;
+  if (titleBudget < 1) return text(full, MENU_TITLE_LIMIT);
+  // Step back one unit rather than split an emoji or other surrogate pair.
+  const lastUnit = title.charCodeAt(titleBudget - 1);
+  const cut = lastUnit >= 0xd800 && lastUnit <= 0xdbff ? titleBudget - 1 : titleBudget;
+  return line(`${title.slice(0, cut).trimEnd()}…`);
 }
 async function syncedStatus(ctx, state) {
   const next = nextOccurrence(state);

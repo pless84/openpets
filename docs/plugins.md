@@ -612,7 +612,10 @@ Plugins / Open Control Center / Size / Flip
 Hide pet
 ```
 
-Keep it bounded: the menu shows at most eight commands per plugin. A command
+Keep it bounded: the menu shows at most eight commands per plugin. Each
+`ctx.ui.menu` item title must be 1–80 characters. One longer title rejects the
+whole `setItems` call, and during startup that marks the plugin broken, so
+shorten user content such as event names before building a title. A command
 removed while the menu is open does nothing if clicked and is logged, so
 handlers should still tolerate being called in a state where they no longer
 apply. Grouping and dividers live in `apps/desktop/src/pet-window-context-menu.ts`.

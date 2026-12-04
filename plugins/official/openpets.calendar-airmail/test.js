@@ -41,6 +41,10 @@ try {
   await sync(h.ctx);
   assert.equal(h.calls.status.at(-1)?.text.length, 120, "the synced status truncates a long event title to the host limit");
   assert.equal(h.calls.status.every((status) => status.text.length <= 120), true, "every emitted status text stays within the host limit");
+  const nextItem = h.calls.menuItems.find((item) => item.id === "today-next");
+  assert.equal(nextItem.title.length <= 80, true, "a long event title keeps the next-event menu line within the host's 80-character limit");
+  assert.equal(nextItem.title.startsWith("Next: Private calendar event"), true, "the shortened menu line still names the event");
+  assert.equal(nextItem.title.endsWith("(in 1 hour)"), true, "the shortened menu line keeps the event's countdown");
 
   const denied = createTestHarness(register, { permissions, locales, config: { courier: "courier-owl" }, nowMs: h.clock.now() });
   const deniedOccurrence = { key: "denied", eventId: "denied", title: "Denied", startAt: h.clock.now() + 60_000, endAt: h.clock.now() + 3_600_000 };
