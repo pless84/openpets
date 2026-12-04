@@ -11,6 +11,7 @@ import { recoverPetInstallTransactions } from "./pet-install-transaction.js";
 import { getPetsRoot } from "./pet-paths.js";
 import { ensureBuiltInPetInstalled } from "./built-in-pet-installation.js";
 import { startRoamingFullscreenTracking, stopRoamingFullscreenTracking } from "./pet-roaming-controller.js";
+import { startPetFullscreenHiding, stopPetFullscreenHiding } from "./pet-fullscreen-hiding.js";
 import { subscribeFullscreenStatus } from "./window-tracker.js";
 import { shutdownPetFetch } from "./pet-fetch.js";
 import { setLocaleFromPreference } from "./i18n/index.js";
@@ -178,6 +179,7 @@ if (!gotSingleInstanceLock) {
       stopFullscreenUiRefresh?.();
       stopFullscreenUiRefresh = null;
       stopRoamingFullscreenTracking();
+      stopPetFullscreenHiding();
       stopCompanionAssistantSelection?.();
       stopCompanionAssistantSelection = null;
       stopCompanionRuntime?.();
@@ -268,6 +270,7 @@ if (!gotSingleInstanceLock) {
     await ensureBuiltInPetInstalled();
     refreshInstalledPetAvailability();
     startRoamingFullscreenTracking();
+    startPetFullscreenHiding();
     stopFullscreenUiRefresh = subscribeFullscreenStatus(() => broadcastDashboardRefresh());
     try {
       app.setAsDefaultProtocolClient("openpets");
